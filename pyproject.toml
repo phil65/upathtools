@@ -44,6 +44,7 @@ dependencies = [
 [project.optional-dependencies]
 httpx = ["httpx", "yarl"]
 notion-client = ["notion-client"]
+mcp = ["mcp>=0.1.1"]
 
 [tool.uv]
 default-groups = ["dev", "lint", "docs"]
@@ -76,6 +77,9 @@ Source = "https://github.com/phil65/upathtools"
 Issues = "https://github.com/phil65/upathtools/issues"
 Discussions = "https://github.com/phil65/upathtools/discussions"
 "Code coverage" = "https://app.codecov.io/gh/phil65/upathtools"
+
+[project.scripts]
+upathtools-mcp = "upathtools.mcp:main"
 
 [tool.pytest.ini_options]
 testpaths = "tests/"
