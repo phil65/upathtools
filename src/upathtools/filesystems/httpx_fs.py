@@ -167,29 +167,6 @@ class HTTPFileSystem(BaseAsyncFileSystem[HttpPath, HttpInfo]):
         par = super()._parent(path)
         return par if len(par) > 7 else ""  # noqa: PLR2004
 
-    async def _get_decompressor(self, response: httpx2.Response) -> Callable[[bytes], bytes] | None:
-        """Get decompressor based on Content-Encoding header."""
-        encoding = response.headers.get("Content-Encoding", "").lower()
-        if encoding == "gzip":
-            import gzip
-
-            return gzip.decompress
-        if encoding == "deflate":
-            import zlib
-
-            return zlib.decompress
-        if encoding == "br":
-            try:
-                import brotli
-
-            except ImportError:
-                msg = "brotli module is required for brotli decompression"
-                raise ImportError(msg)  # noqa: B904
-            else:
-                return brotli.decompress
-
-        return None
-
     async def _ls_real(
         self,
         url: str,

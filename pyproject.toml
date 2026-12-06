@@ -148,8 +148,8 @@ e2b = ["e2b-code-interpreter"]  # E2B integration
 gcsfs = ["gcsfs"]  # GCS integration
 gitlab = ["python-gitlab>=7.0.0"]  # GitLab integration
 hopx = ["hopx-ai"]  # HopX integration
-httpx = ["httpx2>=2.16", "yarl", "brotli"]  # httpx2 based filesystem (`httpx://` protocol)
-httpx2 = ["httpx2>=2.16", "yarl", "brotli"]  # alias of the `httpx` extra
+httpx = ["httpx2>=2.16", "yarl"]  # httpx2 based filesystem (`httpx://` protocol)
+httpx2 = ["httpx2>=2.16", "yarl"]  # alias of the `httpx` extra
 huggingface_hub = ["huggingface_hub"]  # HuggingFace integration
 jq = ["jq>=1.8.0"]  # jq JSON processor
 jsonschema = ["PyYAML", "requests"]  # JSON Schema integration
