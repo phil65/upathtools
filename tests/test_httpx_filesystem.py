@@ -21,7 +21,9 @@ from upathtools.filesystems.httpx_fs import HTTPStreamFile as OurHTTPStreamFile
 
 
 logger = logging.getLogger(__name__)
-HTTPFileSystem.register_fs(clobber=True)
+# The class registers as `httpx` (entry point): the tests use http:// URLs, so register it
+# for `http` too, else fsspec's own HTTPFileSystem is what they test.
+fsspec.register_implementation("http", HTTPFileSystem, clobber=True)
 
 data = b"\n".join([b"some test data"] * 1000)
 listing_path = os.path.join(os.path.dirname(__file__), "data", "listing.html")  # noqa: PTH118, PTH120
