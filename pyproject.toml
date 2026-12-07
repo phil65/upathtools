@@ -204,7 +204,6 @@ docs = [
 ]
 lint = [
   # Only add below (Copier)
-  "jinja2",  # type-only import (filetree jinja filters) for ty
   # Pinned on purpose: CI, pre-commit and editors all run exactly these versions.
   # Bump them here (template) and roll out via `copier update`.
   "ruff==0.17.6",

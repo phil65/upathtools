@@ -6,13 +6,10 @@ from upathtools.filetree.filetree import (
     DirectoryTree,
     TreeOptions,
 )
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    import jinja2
+from typing import Any
 
 
-def setup_jinjarope_filters(env: jinja2.Environment):
+def setup_jinjarope_filters(env: Any) -> None:
     """Setup JinjaRope filters for filetree."""
     env.filters["get_directory_tree"] = get_directory_tree
 
