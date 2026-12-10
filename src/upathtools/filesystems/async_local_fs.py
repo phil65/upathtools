@@ -298,6 +298,7 @@ class AsyncLocalFileSystem(BaseAsyncFileSystem[LocalPath, LocalFileInfo], LocalF
             "json": True,  # Get structured output
         }
         if max_count is not None:
+            # ripgrep's max_count is per file: it bounds each file, the total is cut below
             rg_kwargs["max_count"] = max_count
         if case_sensitive is not None:
             rg_kwargs["case_sensitive"] = case_sensitive
@@ -338,7 +339,7 @@ class AsyncLocalFileSystem(BaseAsyncFileSystem[LocalPath, LocalFileInfo], LocalF
                 except json.JSONDecodeError, KeyError:
                     continue
 
-        return matches
+        return matches if max_count is None else matches[:max_count]
 
 
 def register_async_local_fs() -> bool:

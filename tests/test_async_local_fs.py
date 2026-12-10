@@ -87,3 +87,16 @@ async def test_find_can_still_skip_ignored(tree: str) -> None:
     assert "/ignored.txt" not in found
     assert "/.hid/h.txt" not in found
     assert "/top.txt" in found
+
+
+async def test_grep_max_count_limits_the_total(tmp_path: Path) -> None:
+    """max_count is the total number of matches (as for every other filesystem).
+
+    ripgrep's own max_count is per file.
+    """
+    for name in ("a.txt", "b.txt", "c.txt"):
+        (tmp_path / name).write_text("needle\nneedle\n")
+    fs = AsyncLocalFileSystem()
+    assert len(await fs._grep(tmp_path.as_posix(), "needle")) == 6  # noqa: PLR2004
+    assert len(await fs._grep(tmp_path.as_posix(), "needle", max_count=1)) == 1
+    assert len(await fs._grep(tmp_path.as_posix(), "needle", max_count=3)) == 3  # noqa: PLR2004
