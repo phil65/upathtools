@@ -42,6 +42,7 @@ Filesystems in UPathTools are organized into several categories:
 | `MCPFileSystem` | `mcp` | `mcp` | MCP server resources |
 | `MCPToolsFileSystem` | `mcptools` | `mcp` | MCP tools as generated Python code |
 | `E2BFS`, `ModalFS`, `DaytonaFS`, `BeamFS`, `VercelFS`, `CloudflareFS`, `MicrosandboxFS`, `HopXFS`, `SpritesFS`, `CodexFS` | `e2b`, `modal`, ... | same name | Sandbox environments |
+| `SRTFS` | `srt` | `srt` | Local files through Anthropic's sandbox runtime |
 | `UnionFileSystem` | `union` | | Multiple filesystems under named mount points |
 | `FlatUnionFileSystem` | `flatunion` | | Multiple filesystems merged into one view |
 | `OverlayFileSystem` | `overlay` | | Layered filesystems with copy-on-write |
@@ -365,6 +366,9 @@ fs = OverlayFileSystem([upper, lower])
 fs.cat_file("/config.toml")  # b"base" (from lower)
 fs.pipe_file("/config.toml", b"changed")  # written to upper, lower is untouched
 ```
+
+A layer can also be given as a path or URL (`OverlayFileSystem(["memory://", "/srv/base"])`,
+or the `overlay` config's `filesystems` list): it becomes a layer rooted at that path.
 
 Deleting only removes from the top layer: whiteouts are not supported, so a file that also
 exists in a lower layer stays visible (from that layer) after `rm`. When layers disagree on a

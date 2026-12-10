@@ -47,7 +47,9 @@ signatures as API.
 Pattern per filesystem: `XInfo(TypedDict)` + `XPath(BaseUPath[XInfo])` +
 `XFileSystem(BaseAsyncFileSystem[XPath, XInfo])` with `protocol` and `upath_cls`, registered in
 `pyproject.toml` under both `[project.entry-points."fsspec.specs"]` and
-`[project.entry-points."universal_pathlib.implementations"]`.
+`[project.entry-points."universal_pathlib.implementations"]`. A config's `type` (the
+discriminator) is the protocol `create_fs()` uses; where they differ (`md` → `markdown`,
+`treesitter` → `ts`), the config sets `_protocol`.
 
 ## Where to look
 
@@ -64,10 +66,10 @@ Pattern per filesystem: `XInfo(TypedDict)` + `XPath(BaseUPath[XInfo])` +
 ## Commands
 
 ```bash
-uv sync --all-extras                 # setup (CI: --no-group docs --no-group lint)
-uv run pytest                        # tests (integration tests deselected by default)
+uv sync --all-extras                 # setup (CI: --no-group docs)
+uv run pytest                        # tests (integration tests deselected; CI: -n auto)
 uv run pytest -m integration         # needs API keys / services
-uvx ruff check . && uvx ruff format --check .
+uv run ruff check . && uv run ruff format --check .
 uv run ty check                      # must be clean, warnings fail
 uv run deptry src                    # dependency check (config in pyproject)
 uv run zensical build                # docs (duty: build / serve)
@@ -117,4 +119,4 @@ Interfaces implemented and remote APIs wrapped. Sandbox filesystems use the same
   microsandbox (no Windows); ty allows these imports to be unresolved.
 - Env vars used by remote filesystems/tests: `GITHUB_TOKEN`/`GH_TOKEN`, `GITLAB_TOKEN`,
   `LINEAR_API_KEY`, `NOTION_API_KEY`, `NOTION_PARENT_PAGE_ID`, `APPWRITE_*`.
-- Pre-commit runs ruff, tombi, ty and pytest on commit.
+- Hooks (prek): ruff, tombi and ty on commit, pytest on push (`prek install` sets up both).

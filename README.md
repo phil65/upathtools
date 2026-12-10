@@ -36,7 +36,7 @@ uv add upathtools
 uv add "upathtools[httpx,sqlite,mcp]"
 ```
 
-Requires Python 3.13+.
+Requires Python 3.14+.
 
 ## Quickstart
 
