@@ -1,5 +1,6 @@
 """Pydantic UPath types."""
 
+import json
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ValidationError
@@ -50,7 +51,8 @@ def test_validators(tmp_path: Path) -> None:
 def test_json_round_trip(tmp_path: Path) -> None:
     model = Model(any_path=str(tmp_path))
     dumped = model.model_dump_json()
-    assert str(tmp_path) in dumped
+    # compare the decoded value: JSON escapes the backslashes of a Windows path
+    assert json.loads(dumped)["any_path"] == str(tmp_path)
     assert Model.model_validate_json(dumped).any_path == model.any_path
 
 
