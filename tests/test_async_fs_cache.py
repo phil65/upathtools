@@ -90,3 +90,17 @@ async def test_protocol_fs_with_own_async_options(loopbound_protocol: str, optio
     assert isinstance(fs, LoopBoundFS)
     assert fs.asynchronous
     assert await fs._cat_file("x") == b"ok"
+
+
+async def test_dirfs_over_a_sync_fs_becomes_usable_async(tmp_path) -> None:
+    """A DirFileSystem is an AsyncFileSystem, but over a sync fs its coroutines fail."""
+    from fsspec.implementations.dirfs import DirFileSystem
+
+    from upathtools.async_ops import to_async_fs
+
+    (tmp_path / "a.txt").write_text("hello")
+    dirfs = DirFileSystem(path=tmp_path.as_posix(), fs=fsspec.filesystem("file"))
+    afs = to_async_fs(dirfs)
+    assert await afs._cat_file("a.txt") == b"hello"
+    assert to_async_fs(dirfs) is afs
+    assert await (await get_async_fs(dirfs))._cat_file("a.txt") == b"hello"

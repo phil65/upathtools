@@ -6,7 +6,7 @@ import os
 import posixpath
 import re
 import threading
-from typing import TYPE_CHECKING, Any, Literal, overload
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard, overload
 
 from fsspec.asyn import AsyncFileSystem
 from fsspec.implementations.local import LocalFileSystem
@@ -88,9 +88,24 @@ async def get_async_fs(
     # A UPath bound to a sync filesystem instance (fs.get_upath(), zip with fo, ...):
     # use that instance; async filesystems are made per loop from protocol + options.
     bound = getattr(path_obj, "_fs_cached", None)
-    if bound is not None and not isinstance(bound, AsyncFileSystem):
+    if bound is not None and not _has_async_impl(bound):
         return to_async_fs(bound)
     return _fs_for_protocol(path_obj.protocol, path_obj.storage_options)
+
+
+def _has_async_impl(fs: fsspec.AbstractFileSystem) -> TypeGuard[AsyncFileSystem]:
+    """Whether the filesystem's coroutine methods (`_cat_file`, ...) work.
+
+    A `DirFileSystem` is an `AsyncFileSystem`, but over a sync filesystem its
+    coroutines call methods the target doesn't have.
+    """
+    from fsspec.implementations.dirfs import DirFileSystem
+
+    if not isinstance(fs, AsyncFileSystem):
+        return False
+    if isinstance(fs, DirFileSystem):
+        return _has_async_impl(fs.fs)
+    return True
 
 
 @overload
@@ -114,7 +129,7 @@ def to_async_fs(fs: fsspec.AbstractFileSystem, asynchronous: bool = True) -> Asy
     """
     from upathtools.filesystems.base import WrapperFileSystem
 
-    if isinstance(fs, AsyncFileSystem):
+    if _has_async_impl(fs):
         return fs
     attr = "_upathtools_async_wrapper" if asynchronous else "_upathtools_sync_wrapper"
     wrapper = fs.__dict__.get(attr)

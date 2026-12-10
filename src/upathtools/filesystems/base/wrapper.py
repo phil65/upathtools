@@ -13,7 +13,7 @@ from fsspec.implementations.local import LocalFileSystem
 from upath.registry import get_upath_class
 
 from upathtools.async_helpers import sync_wrapper
-from upathtools.async_ops import to_async_fs
+from upathtools.async_ops import _has_async_impl, to_async_fs
 from upathtools.async_upath import AsyncUPath
 from upathtools.filesystems.base.protocols import (
     SupportsChecksum,
@@ -118,7 +118,7 @@ class WrapperFileSystem(AsyncFileSystem):
 
         fs = fs or filesystem(protocol=target_protocol, **(target_options or {}))
         # Avoid to_async_fs here to prevent recursion (it creates WrapperFileSystem)
-        if isinstance(fs, AsyncFileSystem):
+        if _has_async_impl(fs):
             self.fs = fs
         else:
             from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
