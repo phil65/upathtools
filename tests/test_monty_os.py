@@ -1,0 +1,67 @@
+"""Tests for the fsspec -> pydantic-monty OS adapter."""
+
+from pathlib import PurePosixPath
+
+import pytest
+
+from upathtools.filesystems.isolated_memory_fs import IsolatedMemoryFileSystem
+
+
+pydantic_monty = pytest.importorskip("pydantic_monty")
+
+from upathtools.monty_os import FsspecOS  # noqa: E402
+
+
+@pytest.fixture
+def fs() -> IsolatedMemoryFileSystem:
+    fs = IsolatedMemoryFileSystem()
+    fs.pipe_file("/hello.txt", b"world")
+    return fs
+
+
+def _run(code: str, os_handler: FsspecOS) -> object:
+    with (
+        pydantic_monty.Monty(pre_warm=0, max_processes=1) as pool,
+        pool.checkout() as session,
+    ):
+        return session.feed_run(code, os=os_handler)
+
+
+def test_monty_reads_and_writes_through_fsspec(fs: IsolatedMemoryFileSystem):
+    """Monty calls the handler with keyword arguments (name=, args=, kwargs=, is_async=)."""
+    code = (
+        "from pathlib import Path\n"
+        "Path('/out.txt').write_text('hi')\n"
+        "(Path('/hello.txt').read_text(), Path('/out.txt').exists())"
+    )
+    assert _run(code, FsspecOS(fs)) == ("world", True)
+    assert fs.cat_file("/out.txt") == b"hi"
+
+
+def test_monty_unsupported_operation_is_left_to_monty(fs: IsolatedMemoryFileSystem):
+    """Operations the adapter doesn't cover get Monty's default error, not a TypeError."""
+    os_handler = FsspecOS(fs)
+    result = os_handler(name="os.urandom", args=(4,), kwargs={}, is_async=False)
+    assert result is pydantic_monty.NOT_HANDLED
+
+
+def test_positional_call_still_dispatches(fs: IsolatedMemoryFileSystem):
+    os_handler = FsspecOS(fs)
+    assert os_handler("Path.read_bytes", (PurePosixPath("/hello.txt"),)) == b"world"
+    with pytest.raises(NotImplementedError):
+        os_handler("os.urandom", (4,))
+
+
+def test_monty_directory_operations(fs: IsolatedMemoryFileSystem):
+    code = (
+        "from pathlib import Path\n"
+        "Path('/d/sub').mkdir(parents=True)\n"
+        "Path('/d/a.txt').write_bytes(b'abc')\n"
+        "Path('/d/a.txt').rename(Path('/d/b.txt'))\n"
+        "size = Path('/d/b.txt').stat().st_size\n"
+        "names = sorted(p.name for p in Path('/d').iterdir())\n"
+        "Path('/d/b.txt').unlink()\n"
+        "Path('/d/sub').rmdir()\n"
+        "(size, names, Path('/d/b.txt').exists(), Path('/d/sub').exists())"
+    )
+    assert _run(code, FsspecOS(fs)) == (3, ["b.txt", "sub"], False, False)

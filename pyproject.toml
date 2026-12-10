@@ -157,7 +157,7 @@ mcp = ["fastmcp>=4.2.8", "mcp>=2.3.0"]  # Virtual MCP Tools & MCP Resources file
 microsandbox = ["microsandbox>=0.8.4; sys_platform != 'win32'"]  # Microsandbox integration
 modal = ["modal>=1.7.0"]  # Modal integration
 monty = [
-  "pydantic-monty>=0.0.5",
+  "pydantic-monty>=1.7.0",
 ]
 notion-client = ["notion-client>=3.1.0"]  # Notion integration
 openapi3 = ["openapi3>=1.8.2"]  # OpenAPI integration

@@ -1,7 +1,7 @@
 """Adapter bridging fsspec filesystems to Pydantic Monty's AbstractOS interface.
 
 This module provides `FsspecOS`, an implementation of Monty's `AbstractOS` that
-delegates all filesystem operations to an fsspec `BaseAsyncFileSystem`.
+delegates all filesystem operations to an fsspec filesystem.
 
 This allows running sandboxed Monty Python code against any filesystem that
 upathtools supports (E2B, Modal, Beam, MCP, SQLite, memory, etc.).
@@ -15,8 +15,9 @@ Example::
     fs = IsolatedMemoryFileSystem()
     fs.pipe_file("/hello.txt", b"world")
 
-    os_access = FsspecOS(fs)
-    result = Monty("Path('/hello.txt').read_text()").run(os=os_access)
+    code = "from pathlib import Path; Path('/hello.txt').read_text()"
+    with Monty() as pool, pool.checkout() as session:
+        result = session.feed_run(code, os=FsspecOS(fs))
     assert result == "world"
 """
 
@@ -28,6 +29,9 @@ from upathtools.async_helpers import sync
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
+
+    from fsspec import AbstractFileSystem
+    from fsspec.asyn import AsyncFileSystem
 
     from upathtools.filesystems.base import BaseAsyncFileSystem
 
@@ -42,18 +46,21 @@ class FsspecOS:
     variable behavior beyond a static dict.
 
     Args:
-        fs: The async filesystem to delegate operations to.
+        fs: The filesystem to delegate operations to (a sync one is wrapped).
         environ: Optional dict of environment variables accessible to Monty code.
         root_dir: Base directory for resolving relative paths. Default is '/'.
     """
 
     def __init__(
         self,
-        fs: BaseAsyncFileSystem,  # type: ignore[type-arg]
+        fs: BaseAsyncFileSystem | AbstractFileSystem,  # type: ignore[type-arg]
         environ: dict[str, str] | None = None,
         root_dir: str | PurePosixPath = "/",
     ) -> None:
-        self._fs = fs
+        from upathtools.async_ops import to_async_fs
+
+        # Sync filesystems (memory, zip, ...) get a wrapper running on fsspec's IO loop
+        self._fs: AsyncFileSystem = to_async_fs(fs, asynchronous=False)
         self._environ = environ or {}
         self._root_dir = PurePosixPath(root_dir)
 
@@ -70,15 +77,71 @@ class FsspecOS:
 
     # --- Dispatch ---
 
-    def __call__(  # noqa: PLR0911
+    def __call__(
+        self,
+        function_name: str | None = None,
+        args: tuple[Any, ...] = (),
+        kwargs: dict[str, Any] | None = None,
+        *,
+        name: str | None = None,
+        is_async: bool = False,
+        **_future_kwargs: Any,
+    ) -> object:
+        """Dispatch a filesystem operation to the appropriate method.
+
+        This is called by Monty when Monty code invokes Path methods or os functions.
+        pydantic-monty >= 1.0 calls it with keyword arguments (`name=`, `args=`,
+        `kwargs=`, `is_async=`); then an operation this adapter doesn't cover returns
+        `pydantic_monty.NOT_HANDLED` (Monty raises its default error). Called
+        positionally (`handler("Path.exists", (path,))`), it raises
+        `NotImplementedError` for those instead.
+        """
+        if name is None:
+            if function_name is None:
+                msg = "FsspecOS() needs the name of the OS function"
+                raise TypeError(msg)
+            return self.dispatch(function_name, args, kwargs)
+        if not self.handles(name):
+            from pydantic_monty import NOT_HANDLED
+
+            return NOT_HANDLED
+        return self.dispatch(name, args, kwargs)
+
+    _HANDLED: frozenset[str] = frozenset({
+        "Path.exists",
+        "Path.is_file",
+        "Path.is_dir",
+        "Path.is_symlink",
+        "Path.read_text",
+        "Path.read_bytes",
+        "Path.write_text",
+        "Path.write_bytes",
+        "Path.mkdir",
+        "Path.unlink",
+        "Path.rmdir",
+        "Path.iterdir",
+        "Path.stat",
+        "Path.rename",
+        "Path.resolve",
+        "Path.absolute",
+        "os.getenv",
+        "os.environ",
+    })
+
+    def handles(self, function_name: str) -> bool:
+        """Whether `dispatch` covers this OS function."""
+        return function_name in self._HANDLED
+
+    def dispatch(  # noqa: PLR0911
         self,
         function_name: str,
         args: tuple[Any, ...],
         kwargs: dict[str, Any] | None = None,
     ) -> object:
-        """Dispatch a filesystem operation to the appropriate method.
+        """Run one OS function (`"Path.read_text"`, `"os.getenv"`, ...) on the filesystem.
 
-        This is called by Monty when Monty code invokes Path methods or os functions.
+        Raises:
+            NotImplementedError: The function is not covered by this adapter.
         """
         kwargs = kwargs or {}
         match function_name:
