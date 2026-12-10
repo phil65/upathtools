@@ -39,11 +39,11 @@ classifiers = [
 ]
 dependencies = [
   # Only add below (Copier)
-  "aiofile>=3.9.0",
-  "fsspec>=2025.2.0",
-  "pydantic>=2.10",  # upathtools_config, pydantic_type
-  "ripgrep-rs>=0.3.14",
-  "universal-pathlib>=0.3.0",
+  "aiofile>=3.12.3",
+  "fsspec>=2026.9.0",
+  "pydantic>=2.14.4",  # upathtools_config, pydantic_type
+  "ripgrep-rs>=0.5.0",
+  "universal-pathlib>=0.3.11",
 ]
 
 [project.urls]
@@ -139,49 +139,48 @@ adlfs = ["adlfs"]  # ADLS integration
 # agentfs = [
 #   "agentfs-sdk>=0.4.0rc17",
 # ]
-appwrite = ["appwrite>=16"]  # Appwrite integration (typed models since 16)
-beam = ["beam-client>=0.2.187; sys_platform != 'win32' or python_version < '3.14'"]  # Beam integration
-cloudflare = ["httpx2>=2.16"]  # Cloudflare Sandbox integration
-codex = ["codexed"]  # Codex CLI integration
+appwrite = ["appwrite>=29.0.0"]  # Appwrite integration
+beam = ["beam-client>=0.2.245; sys_platform != 'win32' or python_version < '3.14'"]  # Beam integration
+cloudflare = ["httpx2>=2.18.1"]  # Cloudflare Sandbox integration
+codex = ["codexed>=1.10.0"]  # Codex CLI integration
 daytona = ["daytona<2; python_version < '3.14'"]  # Daytona integration
-e2b = ["e2b-code-interpreter"]  # E2B integration
+e2b = ["e2b-code-interpreter>=2.11.14"]  # E2B integration
 gcsfs = ["gcsfs"]  # GCS integration
-gitlab = ["python-gitlab>=7.0.0"]  # GitLab integration
-hopx = ["hopx-ai"]  # HopX integration
-httpx = ["httpx2>=2.16", "yarl"]  # httpx2 based filesystem (`httpx://` protocol)
-httpx2 = ["httpx2>=2.16", "yarl"]  # alias of the `httpx` extra
+gitlab = ["python-gitlab>=9.0.1"]  # GitLab integration
+hopx = ["hopx-ai>=0.5.0"]  # HopX integration
+httpx = ["httpx2>=2.18.1", "yarl"]  # httpx2 based filesystem (`httpx://` protocol)
+httpx2 = ["httpx2>=2.18.1", "yarl"]  # alias of the `httpx` extra
 huggingface_hub = ["huggingface_hub"]  # HuggingFace integration
-jq = ["jq>=1.8.0"]  # jq JSON processor
+jq = ["jq>=1.13.0"]  # jq JSON processor
 jsonschema = ["PyYAML", "requests"]  # JSON Schema integration
-mcp = ["fastmcp", "mcp"]  # Virtual MCP Tools & MCP Resources filesystem
-microsandbox = ["microsandbox; sys_platform != 'win32'"]  # Microsandbox integration
-modal = ["modal"]  # Modal integration
+mcp = ["fastmcp>=4.2.8", "mcp>=2.3.0"]  # Virtual MCP Tools & MCP Resources filesystem
+microsandbox = ["microsandbox>=0.8.4; sys_platform != 'win32'"]  # Microsandbox integration
+modal = ["modal>=1.7.0"]  # Modal integration
 monty = [
   "pydantic-monty>=0.0.5",
 ]
-notion-client = ["notion-client"]  # Notion integration
-openapi3 = ["openapi3"]  # OpenAPI integration
+notion-client = ["notion-client>=3.1.0"]  # Notion integration
+openapi3 = ["openapi3>=1.8.2"]  # OpenAPI integration
 s3fs = ["s3fs"]  # S3 integration
-sprites = ["httpx2>=2.16"]  # Sprites (Fly.io) integration
-sqlite = ["sqlalchemy[aiosqlite]"]  # SQLite integration
-srt = ["anyenv>=2.0.0"]  # Sandbox Runtime (srt) integration
+sprites = ["httpx2>=2.18.1"]  # Sprites (Fly.io) integration
+sqlite = ["sqlalchemy[aiosqlite]>=2.1.10"]  # SQLite integration
+srt = ["anyenv>=4.0.0"]  # Sandbox Runtime (srt) integration
 ssh = [
-  "sshfs[bcrypt]>=2025.11.0",
+  "sshfs[bcrypt]>=2026.11.1",
 ]
 tree-sitter = [
-  "tree-sitter>=0.25.2",
+  "tree-sitter>=0.27.0",
   "tree-sitter-python>=0.25.0",
-  "tree-sitter-c>=0.24.1",
+  "tree-sitter-c>=0.24.2",
   "tree-sitter-javascript>=0.25.0",
-  "tree-sitter>=0.25.2",
-  "tree-sitter-typescript>=0.23.0",
-  "tree-sitter-cpp>=0.23.0",
-  "tree-sitter-rust>=0.23.0",
-  "tree-sitter-go>=0.23.0",
-  "tree-sitter-json>=0.24.0",
-  "tree-sitter-yaml>=0.6.0",
+  "tree-sitter-typescript>=0.23.2",
+  "tree-sitter-cpp>=0.23.4",
+  "tree-sitter-rust>=0.24.2",
+  "tree-sitter-go>=0.25.0",
+  "tree-sitter-json>=0.24.8",
+  "tree-sitter-yaml>=0.7.2",
 ]  # Tree-sitter based filesystem
-vercel = ["vercel"]  # Vercel integration
+vercel = ["vercel>=0.13.5"]  # Vercel integration
 webdav4 = ["webdav4"]  # WebDAV integration
 
 [dependency-groups]
@@ -191,7 +190,7 @@ dev = [
   "pyreadline3",
   "pytest",
   # Only add below (Copier)
-  "pytest-asyncio>=0.25.3",
+  "pytest-asyncio>=1.5.0",
   "pytest-cov",
   "pytest-xdist",  # CI runs the tests in parallel (-n auto)
 ]
