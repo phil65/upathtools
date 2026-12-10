@@ -36,6 +36,7 @@ class MarkdownFilesystemConfig(FileBasedConfig):
     """Markdown filesystem type"""
 
     _category: ClassVar[FilesystemCategoryType] = "transform"
+    _protocol: ClassVar[str | None] = "markdown"
 
 
 class OpenApiFilesystemConfig(FileBasedConfig):
@@ -119,6 +120,7 @@ class TreeSitterFilesystemConfig(FileBasedConfig):
     """Tree-sitter filesystem type"""
 
     _category: ClassVar[FilesystemCategoryType] = "transform"
+    _protocol: ClassVar[str | None] = "ts"
 
     source_file: str = Field(title="Source File Path", examples=["/path/to/code.py"])
     """Path to source code file"""

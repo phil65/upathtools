@@ -1,0 +1,143 @@
+"""upathtools_config: config models validate and create their filesystems."""
+
+import typing
+from typing import TYPE_CHECKING, Any
+
+from fsspec.asyn import AsyncFileSystem
+from fsspec.implementations.dirfs import DirFileSystem
+from fsspec.registry import get_filesystem_class
+from pydantic import TypeAdapter
+import pytest
+
+from upathtools_config import FileSystemConfig, FilesystemConfigType
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+ADAPTER = TypeAdapter(FilesystemConfigType)
+
+# Config types without a matching filesystem (yet): reported, not fixed here.
+NO_FILESYSTEM = {"arrow", "basemodel_instance", "cli", "skills"}
+
+
+def _config_classes() -> list[type[FileSystemConfig]]:
+    def leaves(tp: Any) -> typing.Iterator[Any]:
+        args = typing.get_args(tp)
+        if args:
+            for arg in args:
+                yield from leaves(arg)
+        else:
+            yield tp
+
+    return list(leaves(typing.get_args(FilesystemConfigType)[0]))
+
+
+@pytest.mark.parametrize("config_cls", _config_classes(), ids=lambda c: c.__name__)
+def test_config_type_names_a_known_protocol(config_cls: type[FileSystemConfig]) -> None:
+    """The `type` of every config resolves to a filesystem class (unless overridden)."""
+    fs_type = config_cls.model_fields["type"].default
+    if fs_type in NO_FILESYSTEM or "create_fs" in vars(config_cls):
+        pytest.skip("no filesystem / own create_fs")
+    protocol = config_cls._protocol or fs_type
+    try:
+        get_filesystem_class(protocol)
+    except ImportError:
+        pytest.skip(f"backend for {protocol!r} not installed")
+
+
+@pytest.mark.parametrize(
+    ("data", "fs_name"),
+    [
+        ({"type": "memory"}, "MemoryFileSystem"),
+        ({"type": "file"}, "LocalFileSystem"),
+        ({"type": "asynclocal"}, "AsyncLocalFileSystem"),
+        ({"type": "union", "filesystems": {"a": "memory://"}}, "UnionFileSystem"),
+        ({"type": "flatunion", "filesystems": ["memory://"]}, "FlatUnionFileSystem"),
+        ({"type": "pkg", "package": "upathtools"}, "PackageFileSystem"),
+    ],
+)
+def test_create_fs(data: dict[str, Any], fs_name: str) -> None:
+    config = ADAPTER.validate_python(data)
+    assert type(config.create_fs()).__name__ == fs_name
+    assert isinstance(config.create_fs(ensure_async=True), AsyncFileSystem)
+
+
+def test_root_path_and_cache_wrappers(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("hello")
+    config = ADAPTER.validate_python({"type": "file", "root_path": tmp_path.as_posix()})
+    fs = config.create_fs()
+    assert isinstance(fs, DirFileSystem)
+    assert fs.cat_file("a.txt") == b"hello"
+    cached = ADAPTER.validate_python({
+        "type": "file",
+        "root_path": tmp_path.as_posix(),
+        "cached": True,
+    })
+    assert cached.create_fs().cat_file("a.txt") == b"hello"
+
+
+def test_uri_config(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("hello")
+    config = ADAPTER.validate_python({"type": "uri", "uri": tmp_path.as_uri()})
+    assert config.create_fs().cat_file("a.txt") == b"hello"
+
+
+def test_mounts_config(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("hello")
+    config = ADAPTER.validate_python({
+        "type": "mounts",
+        "mounts": {"local": {"type": "file", "root_path": tmp_path.as_posix()}},
+    })
+    fs = config.create_fs()
+    assert fs.cat_file("local/a.txt") == b"hello"
+
+
+def test_overlay_config_from_urls(tmp_path: Path) -> None:
+    """The config lists the layers as URLs: each becomes a layer rooted at its path."""
+    (tmp_path / "lower.txt").write_text("lower")
+    config = ADAPTER.validate_python({
+        "type": "overlay",
+        "filesystems": ["memory://", tmp_path.as_uri()],
+    })
+    fs = config.create_fs()
+    assert fs.cat_file("lower.txt") == b"lower"
+    fs.pipe_file("upper.txt", b"upper")
+    assert fs.cat_file("upper.txt") == b"upper"
+    assert not (tmp_path / "upper.txt").exists()  # written to the memory layer
+
+
+def test_treesitter_config(tmp_path: Path) -> None:
+    pytest.importorskip("tree_sitter_python")
+    source = tmp_path / "code.py"
+    source.write_text("def f():\n    return 1\n")
+    config = ADAPTER.validate_python({"type": "treesitter", "source_file": str(source)})
+    fs = config.create_fs()
+    assert "f" in [entry.rsplit("/", 1)[-1] for entry in fs.ls("/", detail=False)]
+
+
+def test_markdown_config(tmp_path: Path) -> None:
+    source = tmp_path / "doc.md"
+    source.write_text("# Intro\nhello\n")
+    config = ADAPTER.validate_python({"type": "md", "fo": str(source)})
+    fs = config.create_fs()
+    assert "hello" in fs.cat_file("Intro").decode()
+
+
+def test_path_config_on_an_upathtools_filesystem() -> None:
+    from upathtools_config import PackageFilesystemConfig, PathConfig
+
+    config = PathConfig(filesystem=PackageFilesystemConfig(package="upathtools"), path="/")
+    names = {p.name for p in config.create_upath().iterdir()}
+    assert "async_ops" in names
+
+
+def test_zip_config_with_a_path_field(tmp_path: Path) -> None:
+    import zipfile
+
+    archive = tmp_path / "a.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("inner.txt", "zipped")
+    config = ADAPTER.validate_python({"type": "zip", "fo": str(archive)})
+    assert config.create_fs().cat_file("inner.txt") == b"zipped"

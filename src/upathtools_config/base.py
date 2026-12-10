@@ -43,6 +43,9 @@ class FileSystemConfig(BaseModel):
     _category: ClassVar[FilesystemCategoryType] = "base"
     """Classification of the filesystem type"""
 
+    _protocol: ClassVar[str | None] = None
+    """fsspec protocol of the filesystem, where it differs from `type`."""
+
     @property
     def category(self) -> FilesystemCategoryType:
         """Get the category of this filesystem."""
@@ -66,12 +69,16 @@ class FileSystemConfig(BaseModel):
 
         fs_kwargs = self.model_dump(exclude={"type", "root_path", "cached"}, exclude_none=True)
         for key, value in fs_kwargs.items():
-            if isinstance(value, SecretStr):
+            # A path field is passed as the path itself: pydantic dumps a UPath to a
+            # dict (universal-pathlib >= 0.3.9), which no filesystem accepts.
+            if isinstance(raw := getattr(self, key, None), UPath):
+                fs_kwargs[key] = raw
+            elif isinstance(value, SecretStr):
                 fs_kwargs[key] = value.get_secret_value()
             elif isinstance(value, AnyUrl):
                 fs_kwargs[key] = str(value)
 
-        fs = core.filesystem(self.type, **fs_kwargs)
+        fs = core.filesystem(self._protocol or self.type, **fs_kwargs)
         # Apply path prefix (DirFileSystem wrapper) - sandboxed, can't escape
         if self.root_path:
             fs = DirFileSystem(path=self.root_path, fs=fs)

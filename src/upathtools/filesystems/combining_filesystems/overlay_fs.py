@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
     from fsspec.asyn import AsyncFileSystem
     from fsspec.spec import AbstractFileSystem
+    from upath.types import JoinablePathLike
 
     from upathtools.filesystems.base import CreationMode
 
@@ -74,22 +75,29 @@ class OverlayFileSystem(BaseAsyncFileSystem[OverlayPath, OverlayInfo]):
 
     def __init__(
         self,
-        filesystems: Sequence[AbstractFileSystem] | None = None,
+        filesystems: Sequence[AbstractFileSystem | JoinablePathLike] | None = None,
         **kwargs: Any,
     ) -> None:
         """Initialize overlay filesystem.
 
         Args:
-            filesystems: List of filesystems, first is the writable upper layer
+            filesystems: List of filesystems, first is the writable upper layer. A path
+                or URL instead of a filesystem becomes a layer rooted at that path.
             **kwargs: Additional arguments, can include protocol names with options
                       to create filesystems (e.g., `memory={}`, `file={"auto_mkdir": True}`)
         """
+        from fsspec.spec import AbstractFileSystem
+
         from upathtools import core
+        from upathtools.helpers import upath_to_fs
 
         super().__init__(**kwargs)
         self.layers: list[AsyncFileSystem] = []
-        if filesystems:
-            self.layers.extend(to_async_fs(fs) for fs in filesystems)
+        for layer in filesystems or []:
+            if isinstance(layer, AbstractFileSystem):
+                self.layers.append(to_async_fs(layer))
+            else:  # a path or URL (OverlayFilesystemConfig lists URLs)
+                self.layers.append(upath_to_fs(layer, asynchronous=True))
         # Support creating filesystems from protocol kwargs
         for key, options in kwargs.items():
             if key.startswith("_") or key in ("asynchronous", "loop"):
