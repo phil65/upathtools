@@ -78,3 +78,15 @@ def test_protocol_fs_per_event_loop(loopbound_protocol: str) -> None:
 async def test_protocol_fs_reused_within_a_loop(loopbound_protocol: str) -> None:
     first = await get_async_fs(f"{loopbound_protocol}://x")
     assert await get_async_fs(f"{loopbound_protocol}://y") is first
+
+
+@pytest.mark.parametrize("option", ["asynchronous", "skip_instance_cache"])
+async def test_protocol_fs_with_own_async_options(loopbound_protocol: str, option: str) -> None:
+    """Storage options that get_async_fs sets itself don't clash (TypeError before)."""
+    from upath import UPath
+
+    path = UPath(f"{loopbound_protocol}://x", **{option: True})
+    fs = await get_async_fs(path)
+    assert isinstance(fs, LoopBoundFS)
+    assert fs.asynchronous
+    assert await fs._cat_file("x") == b"ok"

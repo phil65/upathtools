@@ -60,8 +60,11 @@ def _create_async_fs(protocol: str, storage_options: Mapping[str, Any]) -> Async
         return AsyncLocalFileSystem()
     cls = get_filesystem_class(protocol)
     if issubclass(cls, AsyncFileSystem):
-        # fsspec's instance cache is per thread, not per loop: skip it
-        return cls(asynchronous=True, skip_instance_cache=True, **storage_options)
+        # fsspec's instance cache is per thread, not per loop: skip it. These options
+        # (and the loop) are decided here, whatever the path's storage options say.
+        own = ("asynchronous", "skip_instance_cache", "loop")
+        options = {k: v for k, v in storage_options.items() if k not in own}
+        return cls(asynchronous=True, skip_instance_cache=True, **options)
     return to_async_fs(cls(**storage_options))
 
 
