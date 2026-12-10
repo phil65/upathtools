@@ -126,6 +126,7 @@ class TreeSitterFileSystem(BaseAsyncFileFileSystem[TreeSitterPath, TreeSitterInf
 
     protocol = "ts"
     upath_cls = TreeSitterPath
+    loop_bound = False  # parses its source in-process (read with sync fsspec)
     supported_extensions: ClassVar[frozenset[str]] = frozenset({
         # Python
         "py",

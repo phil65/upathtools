@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, Literal, overload
 import fsspec
 from fsspec.asyn import AsyncFileSystem
 
-from upathtools.async_ops import to_async_fs
+from upathtools.async_ops import is_loop_bound, to_async_fs
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
 
 
@@ -93,6 +93,11 @@ class AutoExpandFS(BaseAsyncFileSystem[AutoExpandPath, AutoExpandInfo]):
     protocol = "autoexpand"
     root_marker = "/"
     upath_cls = AutoExpandPath
+
+    @property
+    def loop_bound(self) -> bool:
+        """Loop-bound when the wrapped filesystem is."""
+        return is_loop_bound(self.fs)
 
     def __init__(
         self,

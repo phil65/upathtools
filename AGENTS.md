@@ -17,6 +17,9 @@ signatures as API.
   `register_all_filesystems`, ...).
 - `async_upath.py`: `AsyncUPath` (ProxyUPath with `a*` methods; falls back to threads for sync fs).
 - `async_ops.py`: batch/async functions, `get_async_fs` / `to_async_fs` (wraps sync fs).
+  A path bound to a filesystem instance uses it, unless it is loop-bound (`is_loop_bound`,
+  the `loop_bound` property: HTTP-style async filesystems): those are made per event loop.
+  A new in-process async filesystem sets `loop_bound = False`.
 - `helpers.py`: sync helpers (`to_upath`, `copy`, `write_file`, `multi_glob`, `clean_directory`).
 - `core.py`: `filesystem()` / `url_to_fs()` wrappers around fsspec.
 - `cli_ops.py` (grep/find/ls/... as async functions + sync wrappers) and `cli_parser.py`

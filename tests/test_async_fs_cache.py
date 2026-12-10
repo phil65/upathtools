@@ -104,3 +104,89 @@ async def test_dirfs_over_a_sync_fs_becomes_usable_async(tmp_path) -> None:
     assert await afs._cat_file("a.txt") == b"hello"
     assert to_async_fs(dirfs) is afs
     assert await (await get_async_fs(dirfs))._cat_file("a.txt") == b"hello"
+
+
+# --- paths bound to a filesystem instance (get_upath, union mounts, ...) ---
+
+
+async def test_union_path_uses_its_instance() -> None:
+    """A union path from get_upath reads its own mounts ("Unknown mount point" before)."""
+    from upathtools import list_files, read_path
+
+    mem = IsolatedMemoryFileSystem()
+    mem.pipe("/f.txt", b"in union")
+    union = UnionFileSystem({"m": mem})
+    assert await read_path(union.get_upath("/m/f.txt")) == "in union"
+    assert await get_async_fs(union.get_upath("/m")) is union
+    names = [p.name for p in await list_files(union.get_upath("/m"))]
+    assert names == ["f.txt"]
+
+
+async def test_overlay_path_uses_its_instance() -> None:
+    from upathtools import read_path
+    from upathtools.filesystems import OverlayFileSystem
+
+    upper, lower = IsolatedMemoryFileSystem(), IsolatedMemoryFileSystem()
+    lower.pipe("/f.txt", b"lower")
+    overlay = OverlayFileSystem(filesystems=[upper, lower])
+    assert await read_path(overlay.get_upath("/f.txt")) == "lower"
+    assert await get_async_fs(overlay.get_upath("/")) is overlay
+
+
+async def test_memory_path_uses_its_instance() -> None:
+    from upath import UPath
+
+    from upathtools import read_path
+
+    mem = fsspec.filesystem("memory", skip_instance_cache=True)
+    mem.store = {}  # an own store, not the shared one of the memory class
+    mem.pipe("/only/here.txt", b"bound")
+    path = UPath("memory:///only/here.txt")
+    path._fs_cached = mem  # ty: ignore[invalid-assignment]
+    assert await read_path(path) == "bound"
+
+
+def test_bound_loop_bound_fs_is_rebuilt_per_loop(loopbound_protocol: str) -> None:
+    """An HTTP-style fs bound to a path is still made per loop, from its own options."""
+    from upath import UPath
+
+    async def make() -> LoopBoundFS:
+        return LoopBoundFS(token="secret", asynchronous=True)
+
+    bound = asyncio.run(make())
+    path = UPath(f"{loopbound_protocol}://x")
+    path._fs_cached = bound  # ty: ignore[invalid-assignment]
+    assert not path.storage_options
+
+    async def read() -> tuple[AsyncFileSystem, bytes]:
+        fs = await get_async_fs(path)
+        assert await get_async_fs(path) is fs  # reused within the loop
+        return fs, await fs._cat_file("x")
+
+    fs1, content = asyncio.run(read())
+    assert content == b"ok"
+    assert fs1 is not bound
+    assert fs1.storage_options.get("token") == "secret"
+    fs2, content = asyncio.run(read())
+    assert content == b"ok"
+    assert fs2 is not fs1
+
+
+async def test_is_loop_bound() -> None:
+    from fsspec.implementations.dirfs import DirFileSystem
+
+    from upathtools.async_ops import is_loop_bound, to_async_fs
+    from upathtools.filesystems import AsyncLocalFileSystem, OverlayFileSystem
+
+    mem = IsolatedMemoryFileSystem()
+    loop_bound = LoopBoundFS(asynchronous=True)
+    assert not is_loop_bound(mem)
+    assert not is_loop_bound(to_async_fs(mem))
+    assert not is_loop_bound(AsyncLocalFileSystem())
+    assert not is_loop_bound(DirFileSystem(path="/x", fs=mem))
+    assert not is_loop_bound(UnionFileSystem({"a": mem}))
+    assert not is_loop_bound(OverlayFileSystem(filesystems=[mem, AsyncLocalFileSystem()]))
+    assert is_loop_bound(loop_bound)
+    assert is_loop_bound(DirFileSystem(path="/x", fs=loop_bound, asynchronous=True))
+    assert is_loop_bound(UnionFileSystem({"a": mem, "b": loop_bound}))
+    assert is_loop_bound(to_async_fs(loop_bound))

@@ -9,7 +9,7 @@ import errno
 import os
 from typing import TYPE_CHECKING, Any, Literal, overload
 
-from upathtools.async_ops import to_async_fs
+from upathtools.async_ops import is_loop_bound, to_async_fs
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath
 from upathtools.filesystems.base.file_objects import FileInfo
 from upathtools.filesystems.base.protocols import SupportsCreated, SupportsModified, SupportsRmdir
@@ -72,6 +72,11 @@ class OverlayFileSystem(BaseAsyncFileSystem[OverlayPath, OverlayInfo]):
     root_marker = "/"
     upath_cls = OverlayPath
     cachable = False
+
+    @property
+    def loop_bound(self) -> bool:
+        """Loop-bound when one of the combined filesystems is."""
+        return any(is_loop_bound(fs) for fs in self.layers)
 
     def __init__(
         self,

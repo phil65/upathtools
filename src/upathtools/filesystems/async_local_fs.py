@@ -71,6 +71,7 @@ class AsyncLocalFileSystem(BaseAsyncFileSystem[LocalPath, LocalFileInfo], LocalF
 
     mirror_sync_methods = False
     upath_cls = LocalPath
+    loop_bound = False  # in-process: works on any event loop
 
     _cat_file = wrap_method(LocalFileSystem.cat_file)
     _chmod = wrap_method(LocalFileSystem.chmod)

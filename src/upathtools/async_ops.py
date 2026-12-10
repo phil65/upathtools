@@ -13,7 +13,7 @@ from fsspec.implementations.local import LocalFileSystem
 
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     import fsspec
     from upath import UPath
@@ -25,18 +25,18 @@ DEFAULT_MAX_SIZE = 64_000
 _GREP_BATCH_SIZE = 16
 
 
-# Async filesystems created for a protocol, per event loop: async filesystems (HTTP
-# sessions, ...) only work on the loop they were created on. Closed loops are dropped.
+# Loop-bound async filesystems (see `is_loop_bound`), made per event loop: they only
+# work on the loop they were created on. Closed loops are dropped.
 _loop_fs_cache: dict[int, tuple[asyncio.AbstractEventLoop, dict[str, AsyncFileSystem]]] = {}
 _loop_fs_cache_lock = threading.Lock()
+# fsspec's instance cache is per thread, not per loop: skipped. These options (and the
+# loop) are decided by get_async_fs, whatever the path's storage options say.
+_OWN_OPTIONS = ("asynchronous", "skip_instance_cache", "loop")
 
 
-def _fs_for_protocol(protocol: str, storage_options: Mapping[str, Any]) -> AsyncFileSystem:
-    """Async filesystem for a protocol, cached per running event loop."""
-    from fsspec.utils import tokenize
-
+def _fs_for_loop(key: str, create: Callable[[], AsyncFileSystem]) -> AsyncFileSystem:
+    """The async filesystem cached under `key` for the running event loop."""
     loop = asyncio.get_running_loop()
-    key = tokenize(protocol, dict(storage_options))
     with _loop_fs_cache_lock:
         for loop_id, (cached_loop, _) in list(_loop_fs_cache.items()):
             if cached_loop.is_closed():
@@ -46,9 +46,30 @@ def _fs_for_protocol(protocol: str, storage_options: Mapping[str, Any]) -> Async
             entry = _loop_fs_cache[id(loop)] = (loop, {})
         if (fs := entry[1].get(key)) is not None:
             return fs
-    fs = _create_async_fs(protocol, storage_options)
+    fs = create()
     with _loop_fs_cache_lock:
         return entry[1].setdefault(key, fs)
+
+
+def _fs_for_protocol(protocol: str, storage_options: Mapping[str, Any]) -> AsyncFileSystem:
+    """Async filesystem for a protocol, cached per running event loop."""
+    from fsspec.utils import tokenize
+
+    key = tokenize("protocol", protocol, dict(storage_options))
+    return _fs_for_loop(key, lambda: _create_async_fs(protocol, storage_options))
+
+
+def _fs_like(fs: AsyncFileSystem) -> AsyncFileSystem:
+    """A copy of a loop-bound filesystem for the running loop, from its own arguments."""
+    from fsspec.utils import tokenize
+
+    cls = type(fs)
+    args = getattr(fs, "storage_args", ())
+    options = {k: v for k, v in getattr(fs, "storage_options", {}).items() if k not in _OWN_OPTIONS}
+    key = tokenize("instance", cls, *args, **options)
+    return _fs_for_loop(
+        key, lambda: cls(*args, asynchronous=True, skip_instance_cache=True, **options)
+    )
 
 
 def _create_async_fs(protocol: str, storage_options: Mapping[str, Any]) -> AsyncFileSystem:
@@ -60,10 +81,7 @@ def _create_async_fs(protocol: str, storage_options: Mapping[str, Any]) -> Async
         return AsyncLocalFileSystem()
     cls = get_filesystem_class(protocol)
     if issubclass(cls, AsyncFileSystem):
-        # fsspec's instance cache is per thread, not per loop: skip it. These options
-        # (and the loop) are decided here, whatever the path's storage options say.
-        own = ("asynchronous", "skip_instance_cache", "loop")
-        options = {k: v for k, v in storage_options.items() if k not in own}
+        options = {k: v for k, v in storage_options.items() if k not in _OWN_OPTIONS}
         return cls(asynchronous=True, skip_instance_cache=True, **options)
     return to_async_fs(cls(**storage_options))
 
@@ -74,8 +92,12 @@ async def get_async_fs(
     """Get appropriate async filesystem for path.
 
     A filesystem instance is used itself (sync ones get an async wrapper, kept on the
-    instance), never one that merely compares equal to it. For a path, the filesystem
-    comes from its protocol and storage options, one per event loop.
+    instance), never one that merely compares equal to it. A path bound to a filesystem
+    instance (`fs.get_upath()`, a union or overlay path, a `UPath` whose `fs` was used)
+    uses that instance too, unless it is loop-bound (see `is_loop_bound`): then a copy
+    is made once per event loop from the instance's own arguments. Without a bound
+    instance, the filesystem comes from the path's protocol and storage options, once
+    per event loop for async filesystems.
     """
     import fsspec
 
@@ -85,12 +107,38 @@ async def get_async_fs(
         return to_async_fs(path_or_fs)
 
     path_obj = to_upath(path_or_fs)
-    # A UPath bound to a sync filesystem instance (fs.get_upath(), zip with fo, ...):
-    # use that instance; async filesystems are made per loop from protocol + options.
     bound = getattr(path_obj, "_fs_cached", None)
-    if bound is not None and not _has_async_impl(bound):
-        return to_async_fs(bound)
-    return _fs_for_protocol(path_obj.protocol, path_obj.storage_options)
+    if bound is None:
+        return _fs_for_protocol(path_obj.protocol, path_obj.storage_options)
+    if is_loop_bound(bound):
+        return _fs_like(bound)
+    return to_async_fs(bound)
+
+
+def is_loop_bound(fs: fsspec.AbstractFileSystem) -> bool:
+    """Whether a filesystem instance only works on one event loop.
+
+    Loop-bound: its coroutines use resources that belong to the event loop they were
+    created or first used on (HTTP sessions and connection pools, SDK clients), so the
+    instance can't be used from another loop. `get_async_fs` makes those once per
+    event loop and uses every other filesystem instance as it is. Decided like this:
+
+    - no working coroutines (a sync filesystem; `to_async_fs` runs it in threads): no
+    - fsspec's `AsyncFileSystemWrapper` (runs a sync filesystem in threads): no
+    - a `DirFileSystem` or an upathtools `WrapperFileSystem`: as the filesystem it wraps
+    - a `loop_bound` attribute: its value. upathtools' in-process filesystems (local,
+      package, file-based, ...) set it to False; union, flat union and overlay are
+      loop-bound when one of their filesystems is.
+    - any other async filesystem: yes (it may hold loop resources: assumed it does)
+    """
+    from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
+    from fsspec.implementations.dirfs import DirFileSystem
+
+    if not _has_async_impl(fs) or isinstance(fs, AsyncFileSystemWrapper):
+        return False
+    if isinstance(fs, DirFileSystem):
+        return is_loop_bound(fs.fs)
+    return bool(getattr(fs, "loop_bound", True))
 
 
 def _has_async_impl(fs: fsspec.AbstractFileSystem) -> TypeGuard[AsyncFileSystem]:

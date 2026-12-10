@@ -109,6 +109,16 @@ class BaseAsyncFileSystem[TPath: UPath, TInfoDict: Mapping[str, Any] = dict[str,
 
     upath_cls: type[TPath]
 
+    @property
+    def loop_bound(self) -> bool:
+        """Whether the instance only works on one event loop (`async_ops.is_loop_bound`).
+
+        True (the default) for filesystems whose coroutines hold loop resources (HTTP
+        clients, SDK sessions); in-process filesystems override it with False, so a path
+        bound to an instance keeps using that instance.
+        """
+        return True
+
     @classmethod
     def get_info_fields(cls) -> list[str]:
         """Get the field names from the TInfoDict type parameter.

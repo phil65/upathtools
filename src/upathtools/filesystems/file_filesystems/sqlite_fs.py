@@ -50,6 +50,7 @@ class SqliteFileSystem(BaseAsyncFileFileSystem[SqlitePath, SqliteInfo]):
 
     protocol = "sqlite"
     upath_cls = SqlitePath
+    loop_bound = False  # parses its source in-process (read with sync fsspec)
     supported_extensions: ClassVar[frozenset[str]] = frozenset({"db", "sqlite", "sqlite3"})
     priority: ClassVar[int] = 50
 

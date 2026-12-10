@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any, Literal, overload
 
 from fsspec.spec import AbstractFileSystem
 
-from upathtools.async_ops import to_async_fs
+from upathtools.async_ops import is_loop_bound, to_async_fs
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
 
 
@@ -86,6 +86,11 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
     upath_cls = FlatUnionPath
     root_marker = "/"
     cachable = False  # Underlying filesystems handle their own caching
+
+    @property
+    def loop_bound(self) -> bool:
+        """Loop-bound when one of the combined filesystems is."""
+        return any(is_loop_bound(fs) for fs in self.filesystems)
 
     def __init__(
         self,

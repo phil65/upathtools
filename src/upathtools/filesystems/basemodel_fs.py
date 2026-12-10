@@ -74,6 +74,7 @@ class BaseModelFileSystem(BaseAsyncFileSystem[BaseModelPath, BaseModelInfo]):
 
     protocol = "basemodel"
     upath_cls = BaseModelPath
+    loop_bound = False  # in-process: works on any event loop
 
     def __init__(self, model: type[BaseModel] | str, **kwargs: Any) -> None:
         """Initialize the filesystem.

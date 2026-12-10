@@ -47,6 +47,7 @@ class PackageFileSystem(BaseAsyncFileSystem[PackagePath, PackageInfo]):
 
     protocol = "pkg"
     upath_cls = PackagePath
+    loop_bound = False  # in-process: works on any event loop
 
     def __init__(self, package: str | types.ModuleType = "", **kwargs: Any) -> None:
         """Initialize the filesystem.

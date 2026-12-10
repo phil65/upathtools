@@ -86,6 +86,7 @@ class DistributionFileSystem(BaseAsyncFileSystem[DistributionPath, DistributionI
 
     protocol = "distribution"
     upath_cls = DistributionPath
+    loop_bound = False  # in-process: works on any event loop
 
     @staticmethod
     def _get_kwargs_from_urls(path: str) -> dict[str, Any]:

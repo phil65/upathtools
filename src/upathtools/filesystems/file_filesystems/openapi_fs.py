@@ -76,6 +76,7 @@ class OpenAPIFileSystem(BaseAsyncFileFileSystem[OpenAPIPath, OpenApiInfo]):
 
     protocol = "openapi"
     upath_cls = OpenAPIPath
+    loop_bound = False  # parses its source in-process (read with sync fsspec)
     supported_extensions: ClassVar[frozenset[str]] = frozenset({"yaml", "yml", "json"})
     priority: ClassVar[int] = 40  # Higher priority than JSON Schema for API specs
 

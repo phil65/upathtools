@@ -50,6 +50,7 @@ class BaseModelInstanceFileSystem(
 
     protocol = "basemodel-instance"
     upath_cls = BaseModelInstancePath
+    loop_bound = False  # in-process: works on any event loop
 
     def __init__(self, instance: BaseModel, **kwargs: Any) -> None:
         """Initialize the filesystem.

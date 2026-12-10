@@ -21,7 +21,7 @@ from fsspec import filesystem
 from fsspec.asyn import AsyncFileSystem
 
 from upathtools.async_helpers import sync_wrapper
-from upathtools.async_ops import to_async_fs
+from upathtools.async_ops import is_loop_bound, to_async_fs
 from upathtools.filesystems.base.filefilesystem import BaseAsyncFileFileSystem, ProbeResult
 
 
@@ -129,6 +129,12 @@ class DelegatingFileSystem(AsyncFileSystem):
     """
 
     protocol = "delegating"
+
+    @property
+    def loop_bound(self) -> bool:
+        """Loop-bound when the wrapped filesystem is."""
+        return is_loop_bound(self.fs)
+
     SEPARATOR: ClassVar[str] = "::"
 
     def __init__(

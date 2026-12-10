@@ -68,6 +68,7 @@ class MarkdownFileSystem(BaseAsyncFileFileSystem[MarkdownPath, MarkdownInfo]):
 
     protocol = "md"
     upath_cls = MarkdownPath
+    loop_bound = False  # parses its source in-process (read with sync fsspec)
     supported_extensions: ClassVar[frozenset[str]] = frozenset({"md", "markdown", "mdown", "mkd"})
     priority: ClassVar[int] = 50
 

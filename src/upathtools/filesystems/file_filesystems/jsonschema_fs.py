@@ -71,6 +71,7 @@ class JsonSchemaFileSystem(BaseAsyncFileFileSystem[JsonSchemaPath, JsonSchemaInf
 
     protocol = "jsonschema"
     upath_cls = JsonSchemaPath
+    loop_bound = False  # parses its source in-process (read with sync fsspec)
     supported_extensions: ClassVar[frozenset[str]] = frozenset({"json", "yaml", "yml"})
     priority: ClassVar[int] = 50  # Higher priority than generic JSON handlers
 
