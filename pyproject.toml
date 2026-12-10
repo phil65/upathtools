@@ -193,6 +193,7 @@ dev = [
   # Only add below (Copier)
   "pytest-asyncio>=0.25.3",
   "pytest-cov",
+  "pytest-xdist",  # CI runs the tests in parallel (-n auto)
 ]
 benchmark = ["pyinstrument"]
 docs = [
