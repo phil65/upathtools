@@ -86,14 +86,15 @@ class UPath:
         _handler: GetCoreSchemaHandler,
     ) -> CoreSchema:
         """Generate the Pydantic core schema for UPath type."""
+        from_str = core_schema.chain_schema([
+            core_schema.str_schema(),
+            core_schema.no_info_plain_validator_function(_convert_to_upath),
+        ])
         return core_schema.json_or_python_schema(
-            json_schema=core_schema.str_schema(),
+            json_schema=from_str,
             python_schema=core_schema.union_schema([
                 core_schema.is_instance_schema(upath.UPath),
-                core_schema.chain_schema([
-                    core_schema.str_schema(),
-                    core_schema.no_info_plain_validator_function(_convert_to_upath),
-                ]),
+                from_str,
             ]),
             serialization=core_schema.plain_serializer_function_ser_schema(
                 lambda x: str(x), return_schema=core_schema.str_schema(), when_used="json"
