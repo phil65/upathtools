@@ -23,6 +23,9 @@ async_fs = config.create_fs(ensure_async=True)  # always an AsyncFileSystem
 Common fields of all configs (`FileSystemConfig`): `type`, `root_path` (restrict the
 filesystem to a sub directory) and `cached` (wrap in a caching filesystem).
 
+`config.create_upath(path)` gives a `UPath` bound to a filesystem created from the config
+(with `root_path`: `path` below that directory).
+
 The config unions per category are `CustomFilesystemConfig`, `FileBasedFilesystemConfig`,
 `RemoteFilesystemConfig`, `SandboxFilesystemConfig` and `FsspecFilesystemConfig`.
 
