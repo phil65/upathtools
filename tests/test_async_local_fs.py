@@ -89,6 +89,57 @@ async def test_find_can_still_skip_ignored(tree: str) -> None:
     assert "/top.txt" in found
 
 
+@pytest.fixture
+def link_tree(tmp_path: Path) -> str:
+    """Links to a file, to a file outside, to a directory outside, a broken and a hidden one."""
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    for rel in ["root/a.txt", "root/sub/b.txt", "outside/c.txt", "outside/deep/d.txt"]:
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(rel)
+    (root / "link_a.txt").symlink_to(root / "a.txt")
+    (root / "sub" / "link_out.txt").symlink_to(outside / "c.txt")
+    (root / "link_dir").symlink_to(outside, target_is_directory=True)
+    (root / "broken").symlink_to(tmp_path / "nowhere")
+    (root / ".hidden_link").symlink_to(root / "a.txt")
+    return root.as_posix()
+
+
+@pytest.mark.parametrize("maxdepth", [None, 1, 2])
+@pytest.mark.parametrize("withdirs", [False, True])
+async def test_find_lists_symlinks_like_fsspec(
+    link_tree: str, maxdepth: int | None, withdirs: bool
+) -> None:
+    """Symlinks are entries (not followed), as in fsspec (ripgrep dropped them before)."""
+    fs = AsyncLocalFileSystem()
+    ref = fsspec.filesystem("file", skip_instance_cache=True)
+    expected = ref.find(link_tree, maxdepth=maxdepth, withdirs=withdirs, detail=True)
+    got = await fs._find(link_tree, maxdepth=maxdepth, withdirs=withdirs, detail=True)
+    assert _rel(link_tree, got) == _rel(link_tree, expected)
+    for name, info in expected.items():
+        assert (got[name]["type"], got[name]["islink"]) == (info["type"], info["islink"]), name
+    if maxdepth is None:
+        assert link_tree + "/link_dir" in got
+        assert not any(name.startswith(link_tree + "/link_dir/") for name in got)
+    names = await fs._find(link_tree, maxdepth=maxdepth, withdirs=withdirs)
+    assert _rel(link_tree, names) == _rel(link_tree, expected)
+
+
+@pytest.mark.parametrize("pattern", ["/*", "/**", "/**/*.txt", "/sub/*"])
+async def test_glob_lists_symlinks_like_fsspec(link_tree: str, pattern: str) -> None:
+    fs = AsyncLocalFileSystem()
+    ref = fsspec.filesystem("file", skip_instance_cache=True)
+    expected = _rel(link_tree, ref.glob(link_tree + pattern))
+    assert _rel(link_tree, await fs._glob(link_tree + pattern)) == expected
+
+
+async def test_find_skips_hidden_symlinks_on_request(link_tree: str) -> None:
+    fs = AsyncLocalFileSystem()
+    found = _rel(link_tree, await fs._find(link_tree, hidden=False))
+    assert "/.hidden_link" not in found
+    assert "/link_a.txt" in found
+
+
 async def test_grep_max_count_limits_the_total(tmp_path: Path) -> None:
     """max_count is the total number of matches (as for every other filesystem).
 

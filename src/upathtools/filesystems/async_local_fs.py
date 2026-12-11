@@ -38,6 +38,11 @@ class LocalFileInfo(FileInfo, total=False):
 _IS_WINDOWS = os.name == "nt"
 
 
+def _depth(path: str, root: str) -> int:
+    """Number of path components of `path` below `root`."""
+    return len(Path(path).relative_to(root).parts)
+
+
 def _normalize_path(path: str) -> str:
     """Normalize path separators to forward slashes (fsspec convention)."""
     return path.replace("\\", "/") if _IS_WINDOWS else path
@@ -198,7 +203,9 @@ class AsyncLocalFileSystem(BaseAsyncFileSystem[LocalPath, LocalFileInfo], LocalF
 
         Same results as fsspec's `find` (hidden and git-ignored files included,
         `maxdepth`, `withdirs` with the root itself); pass `hidden=False` /
-        `no_ignore=False` to skip those. `_glob` builds on this.
+        `no_ignore=False` to skip those. `_glob` builds on this. Symlinks are
+        listed as entries like fsspec's `ls` does (type "other", `islink`), linked
+        directories are not descended into; `no_ignore=False` doesn't apply to them.
         """
         from ripgrep_rs import files_with_info
 
@@ -216,10 +223,23 @@ class AsyncLocalFileSystem(BaseAsyncFileSystem[LocalPath, LocalFileInfo], LocalF
                 paths=[abs_path],
                 hidden=kwargs.get("hidden", True),
                 no_ignore=kwargs.get("no_ignore", True),
-                include_dirs=withdirs,
+                include_dirs=True,  # the directories to look for symlinks in
                 max_depth=maxdepth,
                 absolute=True,
             ),
+        )
+        # ripgrep skips symlinks to files (and reports linked dirs as dirs): list each
+        # symlink in the walked directories like fsspec does, without following it.
+        walked = [
+            p
+            for p, info in rg_result.items()
+            if info.type == "directory"
+            and not info.islink
+            and (maxdepth is None or _depth(p, abs_path) < maxdepth)
+        ]
+        links = await loop.run_in_executor(
+            None,
+            partial(self._symlinks_in, [abs_path, *walked], hidden=kwargs.get("hidden", True)),
         )
         out: dict[str, LocalFileInfo] = {}
         # The root itself is part of the result (posix glob compliance)
@@ -227,10 +247,17 @@ class AsyncLocalFileSystem(BaseAsyncFileSystem[LocalPath, LocalFileInfo], LocalF
             out[root] = await self._info(root)
         # Report paths under the given root, not its resolved form (symlinks)
         resolved_root = _normalize_path(abs_path)
-        for p, info in rg_result.items():
+
+        def rename(p: str) -> str:
             name = _normalize_path(p)  # forward slashes (fsspec convention)
             if name.startswith(resolved_root):
                 name = root.rstrip("/") + name[len(resolved_root) :]
+            return name
+
+        for p, info in rg_result.items():
+            if info.islink or (info.type == "directory" and not withdirs):
+                continue
+            name = rename(p)
             out[name] = LocalFileInfo(
                 name=name,
                 size=info.size,
@@ -245,12 +272,28 @@ class AsyncLocalFileSystem(BaseAsyncFileSystem[LocalPath, LocalFileInfo], LocalF
                 nlink=info.nlink,
                 destination=False,  # Not a symlink destination
             )
+        for p, link_info in links.items():
+            name = rename(p)
+            out[name] = {**link_info, "name": name}
         if not out and await self._isfile(root):
             out[root] = await self._info(root)
         names = sorted(out)
         if detail:
             return {name: out[name] for name in names}
         return names
+
+    def _symlinks_in(self, directories: list[str], *, hidden: bool) -> dict[str, LocalFileInfo]:
+        """Info (as fsspec gives it) for each symlink directly in the given directories."""
+        links: dict[str, LocalFileInfo] = {}
+        for directory in directories:
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        if entry.is_symlink() and (hidden or not entry.name.startswith(".")):
+                            links[entry.path] = LocalFileSystem.info(self, entry)  # type: ignore[assignment]
+            except OSError:  # unreadable, or gone meanwhile: ripgrep skips those too
+                continue
+        return links
 
     async def _grep(
         self,
