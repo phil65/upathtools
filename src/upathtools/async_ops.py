@@ -1,12 +1,14 @@
 """Helpers for async filesystem operations."""
 
 import asyncio
+from collections import OrderedDict
 import logging
 import os
 import posixpath
 import re
 import threading
 from typing import TYPE_CHECKING, Any, Literal, TypeGuard, overload
+import weakref
 
 from fsspec.asyn import AsyncFileSystem
 from fsspec.implementations.local import LocalFileSystem
@@ -26,8 +28,13 @@ _GREP_BATCH_SIZE = 16
 
 
 # Loop-bound async filesystems (see `is_loop_bound`), made per event loop: they only
-# work on the loop they were created on. Closed loops are dropped.
-_loop_fs_cache: dict[int, tuple[asyncio.AbstractEventLoop, dict[str, AsyncFileSystem]]] = {}
+# work on the loop they were created on. Per loop the most recently used ones are
+# kept (LRU). Loops are held weakly; a filesystem that references its loop (an HTTP
+# session) keeps it alive until a closed loop is noticed: then its entry is dropped.
+_LOOP_FS_CACHE_SIZE = 64
+_loop_fs_cache: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, OrderedDict[str, AsyncFileSystem]
+] = weakref.WeakKeyDictionary()
 _loop_fs_cache_lock = threading.Lock()
 # fsspec's instance cache is per thread, not per loop: skipped. These options (and the
 # loop) are decided by get_async_fs, whatever the path's storage options say.
@@ -38,17 +45,21 @@ def _fs_for_loop(key: str, create: Callable[[], AsyncFileSystem]) -> AsyncFileSy
     """The async filesystem cached under `key` for the running event loop."""
     loop = asyncio.get_running_loop()
     with _loop_fs_cache_lock:
-        for loop_id, (cached_loop, _) in list(_loop_fs_cache.items()):
-            if cached_loop.is_closed():
-                del _loop_fs_cache[loop_id]
-        entry = _loop_fs_cache.get(id(loop))
-        if entry is None or entry[0] is not loop:
-            entry = _loop_fs_cache[id(loop)] = (loop, {})
-        if (fs := entry[1].get(key)) is not None:
+        for cached_loop in [lp for lp in _loop_fs_cache if lp.is_closed()]:
+            del _loop_fs_cache[cached_loop]
+        cache = _loop_fs_cache.get(loop)
+        if cache is None:
+            cache = _loop_fs_cache[loop] = OrderedDict()
+        if (fs := cache.get(key)) is not None:
+            cache.move_to_end(key)
             return fs
     fs = create()
     with _loop_fs_cache_lock:
-        return entry[1].setdefault(key, fs)
+        fs = cache.setdefault(key, fs)
+        cache.move_to_end(key)
+        while len(cache) > _LOOP_FS_CACHE_SIZE:
+            cache.popitem(last=False)
+        return fs
 
 
 def _fs_for_protocol(protocol: str, storage_options: Mapping[str, Any]) -> AsyncFileSystem:

@@ -190,3 +190,53 @@ async def test_is_loop_bound() -> None:
     assert is_loop_bound(DirFileSystem(path="/x", fs=loop_bound, asynchronous=True))
     assert is_loop_bound(UnionFileSystem({"a": mem, "b": loop_bound}))
     assert is_loop_bound(to_async_fs(loop_bound))
+
+
+# --- the per-loop cache: bounded, loops held weakly ---
+
+
+async def test_loop_cache_is_bounded_lru(loopbound_protocol: str) -> None:
+    from upath import UPath
+
+    from upathtools import async_ops
+
+    size = async_ops._LOOP_FS_CACHE_SIZE
+    paths = [UPath(f"{loopbound_protocol}://x", n=i) for i in range(size + 10)]
+    first = await get_async_fs(paths[0])
+    for path in paths[1:size]:
+        await get_async_fs(path)
+    assert await get_async_fs(paths[0]) is first  # used again: now the most recent
+    for path in paths[size:]:
+        await get_async_fs(path)
+    cache = async_ops._loop_fs_cache[asyncio.get_running_loop()]
+    assert len(cache) == size
+    assert await get_async_fs(paths[0]) is first
+    evicted = await get_async_fs(paths[1])  # the least recently used one was dropped
+    assert evicted.storage_options["n"] == 1
+    assert len(cache) == size
+
+
+def test_loop_cache_does_not_keep_loops_alive(loopbound_protocol: str) -> None:
+    import gc
+    import weakref
+
+    from upathtools import async_ops
+
+    def use_in_new_loop(url: str) -> weakref.ref[asyncio.AbstractEventLoop]:
+        loop = asyncio.new_event_loop()
+        try:
+            loop.run_until_complete(get_async_fs(url))
+        finally:
+            loop.close()
+        return weakref.ref(loop)
+
+    # A filesystem that doesn't reference its loop: the loop goes with its last reference
+    gone = use_in_new_loop("memory://x")
+    gc.collect()
+    assert gone() is None
+    # One that does (like an HTTP session): dropped once a closed loop is noticed
+    held = use_in_new_loop(f"{loopbound_protocol}://x")
+    asyncio.run(get_async_fs("memory://y"))
+    gc.collect()
+    assert held() is None
+    assert all(not loop.is_closed() for loop in async_ops._loop_fs_cache)
