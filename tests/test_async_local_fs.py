@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 from typing import TYPE_CHECKING
 
 import fsspec
@@ -151,3 +152,22 @@ async def test_grep_max_count_limits_the_total(tmp_path: Path) -> None:
     assert len(await fs._grep(tmp_path.as_posix(), "needle")) == 6  # noqa: PLR2004
     assert len(await fs._grep(tmp_path.as_posix(), "needle", max_count=1)) == 1
     assert len(await fs._grep(tmp_path.as_posix(), "needle", max_count=3)) == 3  # noqa: PLR2004
+
+
+async def test_grep_reports_lines_that_are_not_utf8(tmp_path: Path) -> None:
+    """Ripgrep's JSON gives such lines as base64 "bytes": they were dropped silently."""
+    (tmp_path / "latin1.txt").write_bytes(b"caf\xe9 needle\nplain needle\n")
+    fs = AsyncLocalFileSystem()
+    matches = await fs._grep(tmp_path.as_posix(), "needle")
+    assert [(m.line_number, m.text) for m in matches] == [(1, "caf� needle"), (2, "plain needle")]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="file names that are not UTF-8")
+async def test_grep_reports_files_whose_names_are_not_utf8(tmp_path: Path) -> None:
+    """The path round-trips (os.fsdecode), so the match can be opened."""
+    from pathlib import Path
+
+    (tmp_path / os.fsdecode(b"odd\xe9.txt")).write_bytes(b"needle\n")
+    fs = AsyncLocalFileSystem()
+    [match] = await fs._grep(tmp_path.as_posix(), "needle")
+    assert Path(match.path).read_bytes() == b"needle\n"

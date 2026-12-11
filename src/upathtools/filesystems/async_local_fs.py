@@ -1,6 +1,7 @@
 """Async local filesystem with ripgrep-rs optimizations."""
 
 from asyncio import get_running_loop
+import base64
 from functools import partial
 from inspect import iscoroutinefunction
 import json
@@ -41,6 +42,18 @@ _IS_WINDOWS = os.name == "nt"
 def _depth(path: str, root: str) -> int:
     """Number of path components of `path` below `root`."""
     return len(Path(path).relative_to(root).parts)
+
+
+def _rg_data(value: dict[str, str], *, path: bool = False) -> str:
+    """Text of a ripgrep JSON value: ``text``, or base64 ``bytes`` when not valid UTF-8.
+
+    A path decodes like ``os.fsdecode`` (it round-trips to the file); text with
+    replacement characters.
+    """
+    if "text" in value:
+        return value["text"]
+    raw = base64.b64decode(value["bytes"])
+    return os.fsdecode(raw) if path else raw.decode(errors="replace")
 
 
 def _normalize_path(path: str) -> str:
@@ -368,12 +381,12 @@ class AsyncLocalFileSystem(BaseAsyncFileSystem[LocalPath, LocalFileInfo], LocalF
                     if obj.get("type") == "match":
                         data = obj["data"]
                         # Normalize path to forward slashes (fsspec convention)
-                        match_path = _normalize_path(data["path"]["text"])
+                        match_path = _normalize_path(_rg_data(data["path"], path=True))
                         matches.append(
                             GrepMatch(
                                 path=match_path,
                                 line_number=data["line_number"],
-                                text=data["lines"]["text"].rstrip("\n"),
+                                text=_rg_data(data["lines"]).rstrip("\n"),
                                 submatches=[
                                     (sm["start"], sm["end"]) for sm in data.get("submatches", [])
                                 ],
