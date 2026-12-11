@@ -17,8 +17,6 @@ from upathtools_config.base import (
 from upathtools_config.custom_fs_configs import (
     AsyncLocalFilesystemConfig,
     BaseModelFilesystemConfig,
-    BaseModelInstanceFilesystemConfig,
-    CliFilesystemConfig,
     CustomFilesystemConfig,
     DistributionFilesystemConfig,
     FlatUnionFilesystemConfig,
@@ -40,7 +38,6 @@ from upathtools_config.file_based_fs_configs import (
     TreeSitterFilesystemConfig,
 )
 from upathtools_config.fsspec_fs_configs import (
-    ArrowFilesystemConfig,
     AzureBlobFilesystemConfig,
     DaskWorkerFilesystemConfig,
     DataFilesystemConfig,
@@ -101,15 +98,12 @@ __all__ = [
     # Remote
     "AppwriteFilesystemConfig",
     # Fsspec
-    "ArrowFilesystemConfig",
     # Custom
     "AsyncLocalFilesystemConfig",
     "AzureBlobFilesystemConfig",
     "BaseModelFilesystemConfig",
-    "BaseModelInstanceFilesystemConfig",
     # Sandbox
     "BeamFilesystemConfig",
-    "CliFilesystemConfig",
     "CustomFilesystemConfig",
     "DaskWorkerFilesystemConfig",
     "DataFilesystemConfig",

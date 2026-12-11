@@ -12,28 +12,6 @@ from upathtools_config.base import (
 )
 
 
-class CliFilesystemConfig(FileSystemConfig):
-    """Configuration for CLI filesystem."""
-
-    model_config = ConfigDict(json_schema_extra={"title": "CLI Configuration"})
-
-    type: Literal["cli"] = Field("cli", init=False)
-    """CLI filesystem type"""
-
-    _category: ClassVar[FilesystemCategoryType] = "base"
-
-    shell: bool = Field(default=False, title="Shell mode")
-    """Whether to use shell mode for command execution"""
-
-    encoding: str = Field(
-        default="utf-8",
-        title="Output encoding",
-        examples=["utf-8"],
-        pattern=r"^[a-zA-Z0-9]([a-zA-Z0-9\-_])*$",
-    )
-    """Output encoding for command results"""
-
-
 class DistributionFilesystemConfig(FileSystemConfig):
     """Configuration for Distribution filesystem."""
 
@@ -196,25 +174,6 @@ class SkillsFilesystemConfig(FileSystemConfig):
     """Directory containing skill definitions"""
 
 
-class BaseModelInstanceFilesystemConfig(FileSystemConfig):
-    """Configuration for Pydantic BaseModel instance filesystem."""
-
-    model_config = ConfigDict(json_schema_extra={"title": "BaseModel Instance Configuration"})
-
-    type: Literal["basemodel_instance"] = Field("basemodel_instance", init=False)
-    """BaseModel instance filesystem type"""
-
-    _category: ClassVar[FilesystemCategoryType] = "transform"
-
-    instance: str = Field(
-        title="Model Instance Path",
-        examples=["mypackage.model_instance", "app.config.settings"],
-        pattern=r"^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)*$",
-        min_length=1,
-    )
-    """BaseModel instance import path"""
-
-
 class AsyncLocalFilesystemConfig(FileSystemConfig):
     """Configuration for async local filesystem."""
 
@@ -349,34 +308,9 @@ class OverlayFilesystemConfig(FileSystemConfig):
     """List of filesystem identifiers, first is writable upper layer"""
 
 
-# class SkillsFilesystemConfig(FileSystemConfig):
-#     """Configuration for Skills filesystem."""
-
-#     type_: Literal["skills"] = Field("skills", init=False)
-#     """Skills filesystem type"""
-
-#     _category: ClassVar[FilesystemCategoryType] = "wrapper"
-
-#     wrapped_fs: str = Field(
-#         title="Wrapped Filesystem",
-#         examples=["file", "s3", "gcs"],
-#         min_length=1,
-#     )
-#     """Type of filesystem to wrap"""
-
-#     skills_dir: UPath | None = Field(
-#         default=None,
-#         title="Skills Directory",
-#         examples=["/path/to/skills", "~/my-skills"],
-#     )
-#     """Directory containing skill definitions"""
-
-
 CustomFilesystemConfig = (
     AsyncLocalFilesystemConfig
     | BaseModelFilesystemConfig
-    | BaseModelInstanceFilesystemConfig
-    | CliFilesystemConfig
     | DistributionFilesystemConfig
     | FlatUnionFilesystemConfig
     | HttpFilesystemConfig

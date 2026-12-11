@@ -18,9 +18,6 @@ if TYPE_CHECKING:
 
 ADAPTER = TypeAdapter(FilesystemConfigType)
 
-# Config types without a matching filesystem (yet): reported, not fixed here.
-NO_FILESYSTEM = {"arrow", "basemodel_instance", "cli"}
-
 
 def _config_classes() -> list[type[FileSystemConfig]]:
     def leaves(tp: Any) -> typing.Iterator[Any]:
@@ -38,8 +35,8 @@ def _config_classes() -> list[type[FileSystemConfig]]:
 def test_config_type_names_a_known_protocol(config_cls: type[FileSystemConfig]) -> None:
     """The `type` of every config resolves to a filesystem class (unless overridden)."""
     fs_type = config_cls.model_fields["type"].default
-    if fs_type in NO_FILESYSTEM or "create_fs" in vars(config_cls):
-        pytest.skip("no filesystem / own create_fs")
+    if "create_fs" in vars(config_cls):
+        pytest.skip("own create_fs")
     protocol = config_cls._protocol or fs_type
     try:
         get_filesystem_class(protocol)
@@ -141,6 +138,18 @@ def test_zip_config_with_a_path_field(tmp_path: Path) -> None:
         zf.writestr("inner.txt", "zipped")
     config = ADAPTER.validate_python({"type": "zip", "fo": str(archive)})
     assert config.create_fs().cat_file("inner.txt") == b"zipped"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [{"type": "arrow"}, {"type": "basemodel_instance", "instance": "a.b"}, {"type": "cli"}],
+    ids=lambda d: d["type"],
+)
+def test_config_types_without_a_filesystem_are_gone(data: dict[str, Any]) -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="does not match any of the expected tags"):
+        ADAPTER.validate_python(data)
 
 
 def test_skills_config(tmp_path: Path) -> None:

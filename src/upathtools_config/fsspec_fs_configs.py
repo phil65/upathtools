@@ -12,17 +12,6 @@ if TYPE_CHECKING:
     from pydantic import AnyUrl, SecretStr
 
 
-class ArrowFilesystemConfig(FileSystemConfig):
-    """Configuration for Arrow filesystem wrapper."""
-
-    model_config = ConfigDict(json_schema_extra={"title": "Arrow Configuration"})
-
-    type: Literal["arrow"] = Field("arrow", init=False)
-    """Arrow filesystem type"""
-
-    _category: ClassVar[FilesystemCategoryType] = "wrapper"
-
-
 class DataFilesystemConfig(FileSystemConfig):
     """Configuration for Data URL filesystem."""
 
@@ -686,8 +675,7 @@ class WebdavFilesystemConfig(FileSystemConfig):
 
 
 FsspecFilesystemConfig = (
-    ArrowFilesystemConfig
-    | AzureBlobFilesystemConfig
+    AzureBlobFilesystemConfig
     | DataFilesystemConfig
     | DaskWorkerFilesystemConfig
     | FTPFilesystemConfig
