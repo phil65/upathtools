@@ -63,8 +63,25 @@ class FileSystemConfig(BaseModel):
         Returns:
             Instantiated filesystem with the proper configuration.
         """
+        fs = self._wrap(self._create_target_fs(), root=self._root())
+        return to_async_fs(fs) if ensure_async else fs
+
+    def _root(self) -> str | None:
+        """The directory the filesystem is rooted at (DirFileSystem), if any."""
+        return self.root_path
+
+    def _wrap(self, fs: AbstractFileSystem, root: str | None) -> AbstractFileSystem:
+        """Apply the root (DirFileSystem, can't escape it) and cache wrappers."""
         from fsspec.implementations.dirfs import DirFileSystem
 
+        if root:
+            fs = DirFileSystem(path=root, fs=fs)
+        if self.cached:
+            fs = WholeFileCacheFileSystem(fs=fs)
+        return fs
+
+    def _create_target_fs(self) -> AbstractFileSystem:
+        """The configured filesystem itself, without the root and cache wrappers."""
         from upathtools import core
 
         fs_kwargs = self.model_dump(exclude={"type", "root_path", "cached"}, exclude_none=True)
@@ -78,20 +95,15 @@ class FileSystemConfig(BaseModel):
             elif isinstance(value, AnyUrl):
                 fs_kwargs[key] = str(value)
 
-        fs = core.filesystem(self._protocol or self.type, **fs_kwargs)
-        # Apply path prefix (DirFileSystem wrapper) - sandboxed, can't escape
-        if self.root_path:
-            fs = DirFileSystem(path=self.root_path, fs=fs)
-        # Apply caching wrapper
-
-        if self.cached:
-            fs = WholeFileCacheFileSystem(fs=fs)
-        if ensure_async:
-            fs = to_async_fs(fs)
-        return fs
+        return core.filesystem(self._protocol or self.type, **fs_kwargs)
 
     def create_upath(self, path: str | None = None) -> UPath:
         """Create a UPath object for the specified path on this filesystem.
+
+        The path is bound to a filesystem created from this config (the protocol's
+        path class with that instance). With a root, it is `path` below the root on
+        the filesystem itself: universal-pathlib can't build paths on fsspec's
+        DirFileSystem.
 
         Args:
             path: Path within the filesystem (defaults to root)
@@ -99,14 +111,22 @@ class FileSystemConfig(BaseModel):
         Returns:
             UPath object for the specified path
         """
-        fs = self.create_fs()
+        from fsspec.implementations.cached import CachingFileSystem
+
         from upathtools.filesystems.base import BaseAsyncFileSystem, BaseFileSystem
 
-        if isinstance(fs, BaseFileSystem | BaseAsyncFileSystem):
-            return fs.get_upath(path)
-        p = UPath(path or fs.root_marker)
-        p._fs_cached = fs  # pyright: ignore[reportAttributeAccessIssue]
-        return p
+        fs = self._wrap(self._create_target_fs(), root=None)
+        if root := self._root():
+            relative = (path or "").strip("/")
+            path = f"{root.rstrip('/')}/{relative}" if relative else root
+        target = fs.fs if isinstance(fs, CachingFileSystem) else fs
+        if isinstance(target, BaseFileSystem | BaseAsyncFileSystem):
+            upath = target.get_upath(path)
+        else:
+            protocol = target.protocol if isinstance(target.protocol, str) else target.protocol[0]
+            upath = UPath(path or target.root_marker, protocol=protocol)
+        upath._fs_cached = fs  # pyright: ignore[reportAttributeAccessIssue]
+        return upath
 
 
 class URIFileSystemConfig(FileSystemConfig):
@@ -141,38 +161,22 @@ class URIFileSystemConfig(FileSystemConfig):
     )
     """Protocol-specific storage options passed to fsspec."""
 
-    @overload
-    def create_fs(self, ensure_async: Literal[False] = ...) -> AbstractFileSystem: ...
-
-    @overload
-    def create_fs(self, ensure_async: Literal[True]) -> AsyncFileSystem: ...
-
-    def create_fs(self, ensure_async: bool = False) -> AbstractFileSystem:
-        """Create filesystem from URI and storage options.
-
-        ensure_async: If True, ensure the filesystem is async.
-        """
-        # Parse protocol from URI
+    def _uri_protocol_and_path(self) -> tuple[str, str]:
         parsed = urlparse(self.uri)
         protocol = parsed.scheme or "file"
-
-        # Build path from URI (handle file:// specially)
         if protocol == "file":
-            path = parsed.path
-        else:
-            # For remote protocols, include netloc + path
-            path = f"{parsed.netloc}{parsed.path}" if parsed.netloc else parsed.path
+            return protocol, parsed.path
+        # For remote protocols, include netloc + path
+        return protocol, f"{parsed.netloc}{parsed.path}" if parsed.netloc else parsed.path
 
-        fs = fsspec.filesystem(protocol, **self.storage_options)
-        # Apply root_path restriction if set, otherwise use URI path
-        effective_root = self.root_path or path
-        if effective_root:
-            fs = fsspec.filesystem("dir", path=effective_root, fs=fs)
-        if self.cached:
-            fs = WholeFileCacheFileSystem(fs=fs)
-        if ensure_async:
-            fs = to_async_fs(fs)
-        return fs
+    def _root(self) -> str | None:
+        """`root_path` if set, otherwise the URI's path."""
+        return self.root_path or self._uri_protocol_and_path()[1] or None
+
+    def _create_target_fs(self) -> AbstractFileSystem:
+        """Filesystem of the URI's protocol with the storage options."""
+        protocol, _ = self._uri_protocol_and_path()
+        return fsspec.filesystem(protocol, **self.storage_options)
 
 
 class PathConfig(BaseModel):

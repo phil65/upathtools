@@ -35,8 +35,8 @@ def _config_classes() -> list[type[FileSystemConfig]]:
 def test_config_type_names_a_known_protocol(config_cls: type[FileSystemConfig]) -> None:
     """The `type` of every config resolves to a filesystem class (unless overridden)."""
     fs_type = config_cls.model_fields["type"].default
-    if "create_fs" in vars(config_cls):
-        pytest.skip("own create_fs")
+    if "_create_target_fs" in vars(config_cls):
+        pytest.skip("creates its filesystem itself")
     protocol = config_cls._protocol or fs_type
     try:
         get_filesystem_class(protocol)
@@ -170,3 +170,70 @@ def test_skills_config(tmp_path: Path) -> None:
     assert not infos["plain"].get("is_skill")
     skills = asyncio.run(list_skills(fs))
     assert [s["name"] for s in skills] == ["greet"]
+
+
+# --- create_upath: a path on the created filesystem ---
+
+
+@pytest.fixture
+def memory_store():
+    """The shared store of fsspec's memory filesystem, emptied afterwards."""
+    import fsspec
+
+    mem = fsspec.filesystem("memory")
+    yield mem
+    for path in mem.find("/upathtools-test"):
+        mem.rm_file(path)
+    mem.pseudo_dirs[:] = [d for d in mem.pseudo_dirs if "upathtools-test" not in d]
+
+
+def test_create_upath_for_memory(memory_store) -> None:
+    """A memory config gives a memory path (a plain local path before)."""
+    from upathtools_config import MemoryFilesystemConfig
+
+    path = MemoryFilesystemConfig().create_upath("/upathtools-test/a.txt")
+    assert path.protocol == "memory"
+    path.write_text("in memory")
+    assert memory_store.cat_file("/upathtools-test/a.txt") == b"in memory"
+    assert path.parent.joinpath("a.txt").read_text() == "in memory"
+
+
+def test_create_upath_with_root_path_on_memory(memory_store) -> None:
+    from upathtools_config import MemoryFilesystemConfig
+
+    memory_store.pipe("/upathtools-test/root/sub/f.txt", b"rooted")
+    config = MemoryFilesystemConfig(root_path="/upathtools-test/root")
+    path = config.create_upath("sub/f.txt")
+    assert path.protocol == "memory"
+    assert path.read_text() == "rooted"
+    assert [p.name for p in config.create_upath().iterdir()] == ["sub"]
+
+
+def test_create_upath_with_root_path_on_local(tmp_path: Path) -> None:
+    from upathtools_config import LocalFilesystemConfig
+
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "f.txt").write_text("local")
+    config = LocalFilesystemConfig(root_path=tmp_path.as_posix())
+    assert config.create_upath("sub/f.txt").read_text() == "local"
+    assert config.create_upath("/sub/f.txt").read_text() == "local"
+    assert [p.name for p in config.create_upath().iterdir()] == ["sub"]
+
+
+def test_create_upath_with_root_path_and_cache(tmp_path: Path) -> None:
+    from fsspec.implementations.cached import WholeFileCacheFileSystem
+
+    from upathtools_config import LocalFilesystemConfig
+
+    (tmp_path / "f.txt").write_text("cached")
+    path = LocalFilesystemConfig(root_path=tmp_path.as_posix(), cached=True).create_upath("f.txt")
+    assert isinstance(path.fs, WholeFileCacheFileSystem)
+    assert path.read_text() == "cached"
+
+
+def test_create_upath_uri_config(tmp_path: Path) -> None:
+    from upathtools_config import URIFileSystemConfig
+
+    (tmp_path / "f.txt").write_text("via uri")
+    config = URIFileSystemConfig(uri=tmp_path.as_uri())
+    assert config.create_upath("f.txt").read_text() == "via uri"

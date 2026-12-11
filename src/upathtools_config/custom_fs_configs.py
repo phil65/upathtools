@@ -1,7 +1,7 @@
 """Configuration models for filesystem implementations."""
 
 import builtins
-from typing import Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import ConfigDict, Field
 from upath import UPath  # noqa: TC002
@@ -10,6 +10,10 @@ from upathtools_config.base import (
     FilesystemCategoryType,
     FileSystemConfig,
 )
+
+
+if TYPE_CHECKING:
+    from fsspec import AbstractFileSystem
 
 
 class DistributionFilesystemConfig(FileSystemConfig):
@@ -231,7 +235,7 @@ class MountsFilesystemConfig(FileSystemConfig):
     - Full config objects: {"type": "github", "org": "...", "repo": "..."}
     """
 
-    def create_fs(self, ensure_async: bool = False):
+    def _create_target_fs(self) -> AbstractFileSystem:
         """Create a UnionFileSystem from the mount configurations."""
         from upath import UPath
 
