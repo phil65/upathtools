@@ -78,9 +78,36 @@ def _fs_like(fs: AsyncFileSystem) -> AsyncFileSystem:
     args = getattr(fs, "storage_args", ())
     options = {k: v for k, v in getattr(fs, "storage_options", {}).items() if k not in _OWN_OPTIONS}
     key = tokenize("instance", cls, *args, **options)
-    return _fs_for_loop(
-        key, lambda: cls(*args, asynchronous=True, skip_instance_cache=True, **options)
-    )
+
+    def create() -> AsyncFileSystem:
+        # The filesystems it combines or wraps (a union's mounts, a dirfs's target):
+        # the loop-bound ones need their copies for this loop too.
+        return cls(
+            *_for_running_loop(args),
+            asynchronous=True,
+            skip_instance_cache=True,
+            **_for_running_loop(options),
+        )
+
+    return _fs_for_loop(key, create)
+
+
+def _for_running_loop(value: Any) -> Any:
+    """`value` with every loop-bound filesystem in it replaced by its copy for this loop.
+
+    Looks into lists, tuples and dicts (a union's ``{name: fs}``, an overlay's layers).
+    """
+    import fsspec
+
+    match value:
+        case fsspec.AbstractFileSystem() if is_loop_bound(value):
+            return _fs_like(value)
+        case dict():
+            return {k: _for_running_loop(v) for k, v in value.items()}
+        case list() | tuple():
+            return type(value)(_for_running_loop(v) for v in value)
+        case _:
+            return value
 
 
 def _create_async_fs(protocol: str, storage_options: Mapping[str, Any]) -> AsyncFileSystem:

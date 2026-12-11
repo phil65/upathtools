@@ -172,6 +172,39 @@ def test_bound_loop_bound_fs_is_rebuilt_per_loop(loopbound_protocol: str) -> Non
     assert fs2 is not fs1
 
 
+def test_combined_fs_over_a_loop_bound_fs_is_rebuilt_per_loop() -> None:
+    """The per-loop copy of a union / dirfs gets per-loop copies of its loop-bound parts.
+
+    Before, the copy reused the original inner instances: bound to the first loop.
+    """
+    from fsspec.implementations.dirfs import DirFileSystem
+    from upath import UPath
+
+    async def make() -> LoopBoundFS:
+        return LoopBoundFS(asynchronous=True, skip_instance_cache=True)
+
+    inner = asyncio.run(make())
+    union = UnionFileSystem({"lb": inner})
+    union_path = union.get_upath("/lb/x")
+    from upathtools.filesystems import OverlayFileSystem
+
+    overlay_path = OverlayFileSystem(filesystems=[IsolatedMemoryFileSystem(), inner]).get_upath(
+        "/x"
+    )
+    dirfs = DirFileSystem(path="/base", fs=inner, asynchronous=True)
+    dir_path = UPath("dir://x")
+    dir_path._fs_cached = dirfs  # ty: ignore[invalid-assignment]
+
+    async def read() -> tuple[bytes, bytes, bytes]:
+        ufs = await get_async_fs(union_path)
+        dfs = await get_async_fs(dir_path)
+        ofs = await get_async_fs(overlay_path)
+        return await ufs._cat_file("/lb/x"), await dfs._cat_file("x"), await ofs._cat_file("/x")
+
+    assert asyncio.run(read()) == (b"ok", b"ok", b"ok")
+    assert asyncio.run(read()) == (b"ok", b"ok", b"ok")
+
+
 async def test_is_loop_bound() -> None:
     from fsspec.implementations.dirfs import DirFileSystem
 
