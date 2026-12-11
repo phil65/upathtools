@@ -106,6 +106,7 @@ Interfaces implemented and remote APIs wrapped. Sandbox filesystems use the same
 | Linear GraphQL API | https://linear.app/developers/graphql | unpinned (`https://api.linear.app/graphql`) | `src/upathtools/filesystems/remote_filesystems/linear_fs.py` | same URL |
 | Notion API (via `notion-client`) | https://developers.notion.com/reference/intro | unpinned (SDK default `Notion-Version`) | `src/upathtools/filesystems/remote_filesystems/notion_fs.py` | https://developers.notion.com/page/changelog |
 | Appwrite Storage (via `appwrite`) | https://appwrite.io/docs/references/cloud/server-python/storage | unpinned (tracks latest SDK) | `src/upathtools/filesystems/remote_filesystems/appwrite_fs.py` | same URL |
+| Daytona sandbox file system (`sandbox.fs`, `AsyncDaytona().v2`) | https://www.daytona.io/docs/ | daytona >= 2.6, SDK 2.11 (checked 2026-12-11 against fakes, not run live) | `src/upathtools/filesystems/sandbox_filesystems/daytona_fs.py` | same URL |
 | Codex app-server `fs/*` (via codexed) | https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md | whatever codexed targets (see codexed's AGENTS.md Specs) | `src/upathtools/filesystems/sandbox_filesystems/codex_fs.py` | codexed releases |
 | OpenAPI / JSON Schema documents (read-only browsing) | https://spec.openapis.org/oas/latest.html | unpinned (OpenAPI 3.x, any JSON Schema draft) | `src/upathtools/filesystems/file_filesystems/openapi_fs.py`, `jsonschema_fs.py` | https://json-schema.org/specification |
 
@@ -118,8 +119,8 @@ Interfaces implemented and remote APIs wrapped. Sandbox filesystems use the same
 - upath only accepts a URL in a path subclass if the protocol is registered for it; entry point
   names don't always equal the fs protocol (`markdown` vs `md`, `issues` vs `githubissues`).
   `get_upath()` registers missing ones; constructing `XPath("proto://...")` directly may not.
-- Extras with platform markers: beam (no Windows on 3.14), daytona (< 3.14, pinned < 2),
-  microsandbox (no Windows); ty allows these imports to be unresolved.
+- Extras with platform markers: beam (no Windows on 3.14), microsandbox (no Windows); ty
+  allows these imports to be unresolved.
 - Env vars used by remote filesystems/tests: `GITHUB_TOKEN`/`GH_TOKEN`, `GITLAB_TOKEN`,
   `LINEAR_API_KEY`, `NOTION_API_KEY`, `NOTION_PARENT_PAGE_ID`, `APPWRITE_*`.
 - Hooks (prek): ruff, tombi and ty on commit, pytest on push (`prek install` sets up both).

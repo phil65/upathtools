@@ -54,6 +54,7 @@ Issues = "https://github.com/phil65/upathtools/issues"
 Source = "https://github.com/phil65/upathtools"
 "Spec: Agent Skills" = "https://agentskills.io/specification"
 "Spec: Appwrite Storage" = "https://appwrite.io/docs/references/cloud/server-python/storage"
+"Spec: Daytona" = "https://www.daytona.io/docs/"
 "Spec: GitHub REST" = "https://docs.github.com/en/rest"
 "Spec: GitLab API" = "https://docs.gitlab.com/api/repository_files/"
 "Spec: Linear GraphQL" = "https://linear.app/developers/graphql"
@@ -147,7 +148,7 @@ appwrite = ["appwrite>=29.0.0"]  # Appwrite integration
 beam = ["beam-client>=0.2.245; sys_platform != 'win32' or python_version < '3.14'"]  # Beam integration
 cloudflare = ["httpx2>=2.18.1"]  # Cloudflare Sandbox integration
 codex = ["codexed>=1.10.0"]  # Codex CLI integration
-daytona = ["daytona<2; python_version < '3.14'"]  # Daytona integration
+daytona = ["daytona>=2.6"]  # Daytona integration
 e2b = ["e2b-code-interpreter>=2.11.14"]  # E2B integration
 gcsfs = ["gcsfs"]  # GCS integration
 gitlab = ["python-gitlab>=9.0.1"]  # GitLab integration
@@ -440,10 +441,10 @@ max-complexity = 15
 preview = true
 
 [tool.ty.analysis]
-# Platform/version-gated extras (beam-client provides beam and beta9; it and
-# microsandbox are not installed on Windows; daytona: < 3.14) and jq (no wheels
-# everywhere). Still type-checked wherever installed.
-allowed-unresolved-imports = ["beam.**", "beta9.**", "daytona.**", "jq.**", "microsandbox.**"]
+# Platform-gated extras (beam-client provides beam and beta9; it and
+# microsandbox are not installed on Windows) and jq (no wheels everywhere).
+# Still type-checked wherever installed.
+allowed-unresolved-imports = ["beam.**", "beta9.**", "jq.**", "microsandbox.**"]
 
 [tool.ty.rules]
 # Narrowing an overridden class attribute (e.g. pydantic discriminators,

@@ -205,6 +205,10 @@ await fs._pipe_file("/home/user/hello.py", b"print('hi')")
 print(await fs._ls("/home/user", detail=False))
 ```
 
+To work in a sandbox you already hold, pass its SDK handle instead, e.g.
+`DaytonaFS(sandbox=sandbox)` with a daytona 2.x `AsyncSandbox`: the filesystem then neither
+deletes the sandbox nor closes its client.
+
 ## Delegating Filesystem
 
 Automatically delegates to file-based sub-filesystems based on file extensions and content:
