@@ -22,8 +22,6 @@ async def _skill_info_callback(  # noqa: PLR0911
     fs: WrapperFileSystem,
 ) -> dict[str, Any]:
     """Enrich directory info with skill metadata if it contains SKILL.md."""
-    import yaml
-
     if not await is_directory(fs, info["name"], entry_type=info.get("type")):
         return info
 
@@ -36,9 +34,12 @@ async def _skill_info_callback(  # noqa: PLR0911
     except Exception:  # noqa: BLE001
         return info
 
+    import yaml  # only needed once a SKILL.md is found
+
     try:
         raw_content = await fs.fs._cat_file(skill_path)
         content = raw_content.decode("utf-8") if isinstance(raw_content, bytes) else raw_content
+        content = content.replace("\r\n", "\n")  # SKILL.md written on Windows
         if not content.startswith("---\n"):
             return info
 

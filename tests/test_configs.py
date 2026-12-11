@@ -158,9 +158,12 @@ def test_skills_config(tmp_path: Path) -> None:
 
     from upathtools.filesystems.skills_fs import list_skills
 
+    pytest.importorskip("yaml")
     skill = tmp_path / "greet"
     skill.mkdir()
-    (skill / "SKILL.md").write_text("---\nname: greet\ndescription: Say hello\n---\nHi\n")
+    # CRLF line endings, as an editor on Windows writes them
+    text = "---\nname: greet\ndescription: Say hello\n---\nHi\n"
+    (skill / "SKILL.md").write_bytes(text.replace("\n", "\r\n").encode())
     (tmp_path / "plain").mkdir()
     config = ADAPTER.validate_python({"type": "skills", "skills_dir": str(tmp_path)})
     fs = config.create_fs()
