@@ -96,6 +96,7 @@ hopx = "upathtools.filesystems:HopXFS"
 cloudflare = "upathtools.filesystems:CloudflareFS"
 sprites = "upathtools.filesystems:SpritesFS"
 srt = "upathtools.filesystems.sandbox_filesystems:SRTFS"
+skills = "upathtools.filesystems:SkillsFileSystem"
 
 [project.entry-points."jinjarope.environment"]
 upathtools = "upathtools.filetree:setup_jinjarope_filters"
@@ -135,6 +136,7 @@ hopx = "upathtools.filesystems:HopXPath"
 cloudflare = "upathtools.filesystems:CloudflarePath"
 sprites = "upathtools.filesystems:SpritesPath"
 srt = "upathtools.filesystems.sandbox_filesystems:SRTPath"
+skills = "upathtools.filesystems:SkillsPath"
 
 [project.optional-dependencies]
 adlfs = ["adlfs"]  # ADLS integration

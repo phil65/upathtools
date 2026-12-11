@@ -3,9 +3,8 @@
 import logging
 from typing import TYPE_CHECKING, Any
 
-import yaml
-
 from upathtools import is_directory
+from upathtools.filesystems.base.baseupath import BaseUPath
 from upathtools.filesystems.base.wrapper import WrapperFileSystem
 
 
@@ -23,6 +22,8 @@ async def _skill_info_callback(  # noqa: PLR0911
     fs: WrapperFileSystem,
 ) -> dict[str, Any]:
     """Enrich directory info with skill metadata if it contains SKILL.md."""
+    import yaml
+
     if not await is_directory(fs, info["name"], entry_type=info.get("type")):
         return info
 
@@ -70,10 +71,55 @@ async def _skill_info_callback(  # noqa: PLR0911
     return info
 
 
+class SkillsPath(BaseUPath[dict[str, Any]]):
+    """UPath for the skills filesystem."""
+
+    __slots__ = ()
+
+
+class SkillsFileSystem(WrapperFileSystem):
+    """Filesystem that enriches directory infos with skill metadata (`skills://`).
+
+    A directory holding a `SKILL.md` gets `is_skill`, `skill_name`, `skill_description`,
+    ... from its frontmatter (Agent Skills format). Wraps `fs`, or the directory
+    `skills_dir` (a path or URL, rooted there; default: the current directory).
+    """
+
+    protocol = "skills"
+    upath_cls = SkillsPath
+
+    def __init__(
+        self,
+        skills_dir: JoinablePathLike | None = None,
+        fs: AbstractFileSystem | None = None,
+        asynchronous: bool = False,
+        **storage_options: Any,
+    ) -> None:
+        """Initialize the filesystem.
+
+        Args:
+            skills_dir: Directory containing the skills (ignored when `fs` is given).
+            fs: Filesystem to wrap; its root holds the skills.
+            asynchronous: Whether the sync API is unavailable (fsspec's async mode).
+            **storage_options: Options for WrapperFileSystem.
+        """
+        from upathtools.helpers import upath_to_fs
+
+        if fs is None:
+            target = skills_dir if skills_dir is not None else "."
+            fs = upath_to_fs(target, asynchronous=asynchronous)
+        super().__init__(
+            fs=fs,
+            info_callback=_skill_info_callback,
+            asynchronous=asynchronous,
+            **storage_options,
+        )
+
+
 def create_skills_filesystem(
     wrapped_fs: AbstractFileSystem | AsyncFileSystem | JoinablePathLike,
     **storage_options: Any,
-) -> WrapperFileSystem:
+) -> SkillsFileSystem:
     """Create a filesystem that enriches directories with skill metadata.
 
     Args:
@@ -81,19 +127,17 @@ def create_skills_filesystem(
         **storage_options: Additional options passed to wrapped filesystem
 
     Returns:
-        WrapperFileSystem with skill metadata enrichment
+        SkillsFileSystem with skill metadata enrichment
     """
-    from fsspec.asyn import AsyncFileSystem
     from fsspec.spec import AbstractFileSystem
 
     from upathtools.helpers import upath_to_fs
 
-    if isinstance(wrapped_fs, AsyncFileSystem | AbstractFileSystem):
+    if isinstance(wrapped_fs, AbstractFileSystem):
         fs = wrapped_fs
     else:
         fs = upath_to_fs(wrapped_fs, **storage_options)
-
-    return WrapperFileSystem(fs=fs, info_callback=_skill_info_callback)
+    return SkillsFileSystem(fs=fs, asynchronous=True)
 
 
 async def list_skills(fs: WrapperFileSystem, path: str = "/") -> list[dict[str, Any]]:

@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 ADAPTER = TypeAdapter(FilesystemConfigType)
 
 # Config types without a matching filesystem (yet): reported, not fixed here.
-NO_FILESYSTEM = {"arrow", "basemodel_instance", "cli", "skills"}
+NO_FILESYSTEM = {"arrow", "basemodel_instance", "cli"}
 
 
 def _config_classes() -> list[type[FileSystemConfig]]:
@@ -141,3 +141,23 @@ def test_zip_config_with_a_path_field(tmp_path: Path) -> None:
         zf.writestr("inner.txt", "zipped")
     config = ADAPTER.validate_python({"type": "zip", "fo": str(archive)})
     assert config.create_fs().cat_file("inner.txt") == b"zipped"
+
+
+def test_skills_config(tmp_path: Path) -> None:
+    """The skills config creates its filesystem ("Protocol not known: skills" before)."""
+    import asyncio
+
+    from upathtools.filesystems.skills_fs import list_skills
+
+    skill = tmp_path / "greet"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: greet\ndescription: Say hello\n---\nHi\n")
+    (tmp_path / "plain").mkdir()
+    config = ADAPTER.validate_python({"type": "skills", "skills_dir": str(tmp_path)})
+    fs = config.create_fs()
+    infos = {i["name"].rstrip("/").rsplit("/", 1)[-1]: i for i in fs.ls("/", detail=True)}
+    assert infos["greet"]["is_skill"]
+    assert infos["greet"]["skill_description"] == "Say hello"
+    assert not infos["plain"].get("is_skill")
+    skills = asyncio.run(list_skills(fs))
+    assert [s["name"] for s in skills] == ["greet"]

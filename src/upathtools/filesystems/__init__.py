@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from .httpx_fs import HTTPFileSystem, HttpPath
     from .async_local_fs import AsyncLocalFileSystem, LocalPath
     from .isolated_memory_fs import IsolatedMemoryFileSystem
+    from .skills_fs import SkillsFileSystem, SkillsPath
 
 __getattr__, __dir__ = lazy_exports(
     __name__,
@@ -111,6 +112,8 @@ __getattr__, __dir__ = lazy_exports(
         "AsyncLocalFileSystem": ".async_local_fs",
         "LocalPath": ".async_local_fs",
         "IsolatedMemoryFileSystem": ".isolated_memory_fs",
+        "SkillsFileSystem": ".skills_fs",
+        "SkillsPath": ".skills_fs",
     },
 )
 
@@ -170,6 +173,8 @@ __all__ = [
     "OverlayPath",
     "PackageFileSystem",
     "PackagePath",
+    "SkillsFileSystem",
+    "SkillsPath",
     "SpritesFS",
     "SpritesPath",
     "SqliteFileSystem",
