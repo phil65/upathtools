@@ -93,8 +93,11 @@ jobs:
           python-version: ${{ matrix.python_version }}
 
       - name: Install dependencies (uv sync)
-        # A free-threaded build may lack wheels for some extras: then it syncs without extras
-        run: uv sync --all-extras --no-group docs${{ endsWith(matrix.python_version, 't') && ' || uv sync --no-group docs' || '' }}
+        # Free-threaded builds skip the extras without free-threaded wheels: microsandbox
+        # (no cp314t wheel) and tree-sitter (abi3 grammar wheels don't load without the GIL).
+        # Their tests skip. No fallback to a sync without extras: every other extra's tests
+        # would fail on the missing module and hide the real free-threading failures.
+        run: uv sync --all-extras --no-group docs${{ endsWith(matrix.python_version, 't') && ' --no-extra microsandbox --no-extra tree-sitter' || '' }}
 
       - name: Run tests
         # In parallel (pytest-xdist); coverage in the coverage job only

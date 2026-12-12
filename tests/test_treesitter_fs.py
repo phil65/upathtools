@@ -5,6 +5,10 @@ from typing import TYPE_CHECKING
 import fsspec
 import pytest
 
+
+# the `tree-sitter` extra (its grammar wheels don't install on free-threaded CPython)
+pytest.importorskip("tree_sitter")
+
 from upathtools import core
 from upathtools.filesystems.file_filesystems.treesitter_fs import TreeSitterFileSystem
 

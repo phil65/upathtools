@@ -92,6 +92,7 @@ def test_module_not_found(example_package: str) -> None:
 
 def test_chained_treesitter_access(example_package: str, tmp_path: Path) -> None:
     """Test chaining PackageFileSystem with TreeSitterFileSystem."""
+    pytest.importorskip("tree_sitter")
     # First get the module path through PackageFileSystem
     pkg_fs = fsspec.filesystem("pkg", package=example_package)
     module_content = pkg_fs.cat("core")
