@@ -7,13 +7,17 @@ from inspect import iscoroutinefunction
 import json
 import os
 from pathlib import Path
-from typing import Any, Literal, Required, overload
+from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
 from fsspec.implementations.local import LocalFileSystem
 
 from upathtools.async_helpers import wrap, wrap_method
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, GrepMatch
 from upathtools.filesystems.base.file_objects import FileInfo
+
+
+if TYPE_CHECKING:
+    from upathtools.async_upath import AsyncUPath
 
 
 # Chunk size for async copies (shutil's default, which typeshed does not expose).
@@ -90,6 +94,42 @@ class AsyncLocalFileSystem(BaseAsyncFileSystem[LocalPath, LocalFileInfo], LocalF
     mirror_sync_methods = False
     upath_cls = LocalPath
     loop_bound = False  # in-process: works on any event loop
+
+    @overload
+    def get_upath(self, path: str | None = None, *, as_async: Literal[True]) -> AsyncUPath: ...
+
+    @overload
+    def get_upath(
+        self, path: str | None = None, *, as_async: Literal[False] = False
+    ) -> LocalPath: ...
+
+    @overload
+    def get_upath(
+        self, path: str | None = None, *, as_async: bool = False
+    ) -> LocalPath | AsyncUPath: ...
+
+    def get_upath(
+        self, path: str | None = None, *, as_async: bool = False
+    ) -> LocalPath | AsyncUPath:
+        """Get a LocalPath (protocol ``asynclocal``) bound to this filesystem.
+
+        The base implementation builds ``<protocol>://<path>``, which fails here:
+        ``protocol`` is LocalFileSystem's tuple ``("file", "local")``, while
+        ``LocalPath`` is registered for ``asynclocal``.
+
+        Args:
+            path: The path to the file or directory (relative to the working
+                directory). If None, the root path is returned.
+            as_async: If True, return an AsyncUPath wrapper
+        """
+        from upathtools.async_upath import AsyncUPath as _AsyncUPath
+
+        raw_path = path if path is not None else self.root_marker
+        path_obj = LocalPath(self._strip_protocol(raw_path), protocol="asynclocal")
+        path_obj._fs_cached = self  # pyright: ignore[reportAttributeAccessIssue]
+        if as_async:
+            return _AsyncUPath._from_upath(path_obj)
+        return path_obj
 
     _cat_file = wrap_method(LocalFileSystem.cat_file)
     _chmod = wrap_method(LocalFileSystem.chmod)

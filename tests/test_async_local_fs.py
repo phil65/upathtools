@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import fsspec
 import pytest
 
-from upathtools.filesystems import AsyncLocalFileSystem
+from upathtools.filesystems import AsyncLocalFileSystem, LocalPath
 
 
 if TYPE_CHECKING:
@@ -171,3 +171,16 @@ async def test_grep_reports_files_whose_names_are_not_utf8(tmp_path: Path) -> No
     fs = AsyncLocalFileSystem()
     [match] = await fs._grep(tmp_path.as_posix(), "needle")
     assert Path(match.path).read_bytes() == b"needle\n"
+
+
+def test_get_upath_and_cli(tmp_path):
+    """get_upath() returns a LocalPath on this filesystem, so fs.cli() works too."""
+    (tmp_path / "notes.txt").write_text("TODO: write docs\n")
+    fs = AsyncLocalFileSystem()
+    path = fs.get_upath(str(tmp_path))
+    assert isinstance(path, LocalPath)
+    assert path.fs is fs
+    assert (path / "notes.txt").read_text() == "TODO: write docs\n"
+    result = path.cli("grep TODO . -r")
+    assert [m.line for r in result for m in r.matches] == ["TODO: write docs"]
+    assert fs.get_upath().path == "/"
