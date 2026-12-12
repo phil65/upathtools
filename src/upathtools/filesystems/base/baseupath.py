@@ -447,8 +447,8 @@ class BaseUPath[TInfoDict = dict[str, Any]](UPath):
             CLIResult with command output
 
         Examples:
-            >>> path = UPath(".")
-            >>> result = path.cli("grep TODO *.py -r")
+            >>> path = AsyncLocalFileSystem().get_upath(".")
+            >>> result = path.cli("grep TODO . -r --include='*.py'")
             >>> result = path.cli("find . -name '*.py'")
             >>> result = path.cli("ls -lah")
         """

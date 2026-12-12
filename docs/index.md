@@ -64,7 +64,7 @@ async def main():
     )
     
     for filepath, content in files.items():
-        print(f"{filepath}: {len(content)} bytes")
+        print(f"{filepath}: {len(content)} characters")
 
 asyncio.run(main())
 ```
@@ -174,7 +174,7 @@ async def main():
     )
     
     for filepath, content in files.items():
-        print(f"{filepath}: {len(content)} bytes")
+        print(f"{filepath}: {len(content)} characters")
     
     # Just list files
     py_files = await list_files(

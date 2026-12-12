@@ -19,8 +19,9 @@ The primary base class for async filesystems.
 ### Generic Parameters
 
 ```python
-from upathtools.filesystems.base import BaseAsyncFileSystem
 from typing import TypedDict
+
+from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath
 
 class MyInfoDict(TypedDict):
     name: str
@@ -75,7 +76,9 @@ Override these for custom behavior:
 
 ```python
 class MyFileSystem(BaseAsyncFileSystem[MyPath, MyInfoDict]):
-    
+    protocol = "my"
+    upath_cls = MyPath
+
     async def _exists(self, path: str, **kwargs) -> bool:
         """Check if path exists."""
         try:

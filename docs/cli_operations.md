@@ -4,16 +4,31 @@ The `upathtools` library provides a unified CLI-like interface for executing fil
 
 ## Overview
 
-Instead of learning a new API for each filesystem operation, you can use familiar shell commands directly on UPath objects and filesystem instances:
+Instead of learning a new API for each filesystem operation, you can use familiar shell
+commands. upathtools' own path classes (`BaseUPath` subclasses) and filesystems
+(`BaseAsyncFileSystem` / `BaseFileSystem` subclasses) have a `cli()` method; for the local
+disk, use `AsyncLocalFileSystem`:
 
 ```python
-from upath import UPath
+from upathtools.filesystems import AsyncLocalFileSystem
 
-path = UPath(".")
-result = path.cli("grep TODO *.py -r")
+path = AsyncLocalFileSystem().get_upath(".")  # the working directory
+result = path.cli("grep TODO . -r --include='*.py'")
 result = path.cli("find . -name '*.py' -type f")
 result = path.cli("ls -lah")
 ```
+
+Any other `UPath` (plain local paths, S3, HTTP, ...) works through `execute_cli()`:
+
+```python
+from upath import UPath
+from upathtools.cli_parser import execute_cli
+
+result = execute_cli("grep TODO . -r", UPath("."))
+```
+
+Commands don't expand shell globs: `grep TODO *.py` searches a file named `*.py`. Use
+`--include` / `--exclude` or `find -name` instead.
 
 ## Available Commands
 
@@ -73,7 +88,7 @@ result = path.cli("find . -maxdepth 2")
 result = path.cli("find . -mindepth 1 -maxdepth 3")
 
 # Find by size
-result = path.cli("find . -size-min 1000 -size-max 100000")
+result = path.cli("find . --size-min 1000 --size-max 100000")
 
 # Find using regex
 result = path.cli("find . --regex '.*\\.py$'")
@@ -137,7 +152,8 @@ Count lines, words, and characters:
 
 ```python
 result = path.cli("wc file.txt")
-# Output: WcResult(path='file.txt', lines=100, words=500, chars=3000, bytes=3000)
+print(result)  # lines, words, characters and the path, like Unix wc
+result.data  # WcResult(path=..., lines=..., words=..., chars=..., bytes=...)
 ```
 
 ### ls - List directory contents
@@ -215,26 +231,29 @@ result = path.cli("diff file1.txt file2.txt --context-lines 5")
 The CLI commands return a `CLIResult` object that can be used in multiple ways:
 
 ```python
-result = path.cli("grep TODO *.py -r")
+result = path.cli("grep TODO . -r --include='*.py'")
 
 # String representation
 print(result)
 
-# Iterate over results
-for match in result:
-    print(match)
+# Iterate over results: grep yields one GrepResult per searched file
+for file_result in result:
+    for match in file_result.matches:
+        print(match.path, match.line_number, match.line)
 
-# Access raw data
+# Access raw data (a list for grep, find, ls and du; a string for cat, head, tail, diff)
 data = result.data
 ```
 
 ## Async Usage
 
-For async filesystems and paths, use `acli()`:
+In async code, use `acli()` on a path, or `execute_cli_async()` for any `UPath`:
 
 ```python
-result = await path.acli("grep pattern file.txt -r")
-result = await fs.acli("find . -name '*.py'")
+from upathtools.cli_parser import execute_cli_async
+
+result = await path.acli("grep pattern file.txt")
+result = await execute_cli_async("find . -name '*.py'", UPath("."))
 ```
 
 ## Using with Filesystems
@@ -242,13 +261,11 @@ result = await fs.acli("find . -name '*.py'")
 CLI commands can also be executed on filesystem instances:
 
 ```python
-import fsspec
-from upathtools.filesystems.base import BaseFileSystem
+from upathtools.filesystems import AsyncLocalFileSystem
 
-# Get a filesystem instance
-fs = fsspec.filesystem("file")
+fs = AsyncLocalFileSystem()
 
-# Execute commands (all paths are relative to filesystem root)
+# Paths are relative to the filesystem root
 result = fs.cli("grep TODO /path/to/file.txt")
 result = fs.cli("ls /some/directory -lh")
 ```
@@ -258,13 +275,14 @@ result = fs.cli("ls /some/directory -lh")
 ### Search for TODO comments in a project
 
 ```python
-from upath import UPath
+from upathtools.filesystems import AsyncLocalFileSystem
 
-project = UPath(".")
+project = AsyncLocalFileSystem().get_upath(".")
 todos = project.cli("grep TODO . -r --include='*.py'")
 
-for match in todos:
-    print(f"{match.path}:{match.line_number}: {match.line}")
+for file_result in todos:
+    for match in file_result.matches:
+        print(f"{match.path}:{match.line_number}: {match.line}")
 ```
 
 ### Find large files
@@ -281,9 +299,9 @@ for file in large_files:
 # Get last 100 lines
 recent = path.cli("tail app.log -n 100")
 
-# Count errors
+# Count error lines
 errors = path.cli("grep ERROR app.log")
-error_count = len(list(errors))
+error_count = sum(len(file_result.matches) for file_result in errors)
 print(f"Found {error_count} errors")
 ```
 
@@ -296,33 +314,32 @@ print(usage)
 
 # List sorted by size
 largest = path.cli("ls . -lh --sort-by size --reverse")
-for entry in largest[:10]:  # Top 10
+for entry in largest.data[:10]:  # Top 10
     print(f"{entry.size_human}\t{entry.name}")
 ```
 
 ## Remote Filesystems
 
-The CLI interface works seamlessly with remote filesystems:
+The commands use only the `UPath` / fsspec API, so they work on remote filesystems too:
 
 ```python
 from upath import UPath
+from upathtools.cli_parser import execute_cli
 
 # S3
-s3_path = UPath("s3://bucket/prefix")
-result = s3_path.cli("find . -name '*.json'")
+result = execute_cli("find . -name '*.json'", UPath("s3://bucket/prefix"))
 
-# HTTP
-http_path = UPath("https://example.com/data/")
-result = http_path.cli("ls -l")
-
-# Git
-git_path = UPath("github://owner:repo@main/src")
-result = git_path.cli("grep TODO . -r")
+# GitHub
+result = execute_cli("grep TODO . -r", UPath("github://owner:repo@main/src"))
 ```
+
+upathtools' remote filesystems (gist, wiki, issues, ...) return paths with `cli()`:
+`fs.get_upath().cli("ls")`.
 
 ## Notes
 
-- All paths in commands are relative to the base path (the path object you call `.cli()` on)
+- All paths in commands are relative to the base path (the path object you call `.cli()` on,
+  or the one passed to `execute_cli()`)
 - Absolute paths in commands (starting with `/`) are resolved relative to the filesystem root
 - Pattern matching (glob, regex) uses Python's `fnmatch` and `re` modules
 - Binary files are automatically detected and skipped by default in `grep`

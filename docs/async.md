@@ -372,24 +372,29 @@ async def robust_reading():
 Create filesystems with async operations:
 
 ```python
-from upathtools.filesystems.base import BaseAsyncFileSystem
 from typing import TypedDict
+
+from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath
+
 
 class MyInfoDict(TypedDict):
     name: str
     size: int
     type: str
 
+
+class MyPath(BaseUPath[MyInfoDict]):
+    pass
+
+
 class MyFileSystem(BaseAsyncFileSystem[MyPath, MyInfoDict]):
     protocol = "my"
     upath_cls = MyPath
-    
-    async def _ls(self, path: str, detail: bool = True) -> list[MyInfoDict]:
-        # Native async implementation
-        async with aiohttp.ClientSession() as session:
-            response = await session.get(f"{path}/list")
-            data = await response.json()
-            return data
+
+    async def _ls(self, path: str, detail: bool = True, **kwargs) -> list[MyInfoDict] | list[str]:
+        # Native async I/O goes here (an HTTP client, a database driver, ...)
+        entries = [MyInfoDict(name=f"{path.rstrip('/')}/a.txt", size=3, type="file")]
+        return entries if detail else [entry["name"] for entry in entries]
 ```
 
 ### Concurrent Operations

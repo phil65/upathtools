@@ -188,9 +188,9 @@ files = multi_glob(
     drop_globs=["**/test_*.py", "**/__pycache__/**"],
 )
 
-# Returns relative paths
+# Returns UPaths relative to the directory
 for file in files:
-    print(file)  # e.g., "src/module.py"
+    print(file)  # e.g., "src/main.py" for project/src/main.py
 ```
 
 **Default Behavior:**
@@ -300,13 +300,13 @@ print(tree)
 **Output:**
 
 ```
-📁 project/
-├── 📁 src/
-│   ├── 📄 main.py (2.4 KB) 2024-01-15
-│   └── 📄 utils.py (1.8 KB) 2024-01-14
-├── 📁 tests/
-│   └── 📄 test_main.py (3.1 KB) 2024-01-15
-└── 📄 README.md (5.2 KB) 2024-01-10
+📂 `project`
+┣━━ 📂 `src (2024-01-15 10:12:00)`
+┃   ┣━━ 🐍 `main.py (2.4 kB, 2024-01-15 10:12:00)`
+┃   ┗━━ 🐍 `utils.py (1.8 kB, 2024-01-14 09:30:00)`
+┣━━ 📂 `tests (2024-01-15 10:12:00)`
+┃   ┗━━ 🐍 `test_main.py (3.1 kB, 2024-01-15 10:12:00)`
+┗━━ 📝 `README.md (5.2 kB, 2024-01-10 16:45:00)`
 ```
 
 **Options:**

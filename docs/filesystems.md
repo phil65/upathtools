@@ -114,9 +114,9 @@ from upathtools.filesystems import MarkdownFileSystem
 
 fs = MarkdownFileSystem("README.md")
 
-# Headers become paths
-sections = fs.ls("/", detail=False)  # ['Introduction', 'Usage', ...]
-intro = fs.cat_file("Introduction")
+# Headers become paths; sub-headers are nested below their parent header
+sections = fs.ls("/", detail=False)  # with a "# Guide" H1: ['Guide']
+intro = fs.cat_file("Guide/Introduction")  # the "## Introduction" section, as bytes
 ```
 
 ### TreeSitterFileSystem, OpenAPIFileSystem, JsonSchemaFileSystem
@@ -223,7 +223,7 @@ fs = DelegatingFileSystem(target_protocol="file")
 regular_file = fs.cat_file("document.txt")  # Normal file access
 
 # Use :: separator to access internal structure of supported files
-markdown_section = fs.cat_file("README.md::Introduction")  # Markdown header
+markdown_section = fs.cat_file("README.md::Guide/Introduction")  # Markdown section
 sqlite_table = fs.cat_file("data.db::users")  # SQLite table
 python_class = fs.cat_file("module.py::MyClass")  # tree-sitter node
 ```
