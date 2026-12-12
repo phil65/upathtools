@@ -94,10 +94,11 @@ jobs:
 
       - name: Install dependencies (uv sync)
         # Free-threaded builds skip the extras without free-threaded wheels: microsandbox
-        # (no cp314t wheel) and tree-sitter (abi3 grammar wheels don't load without the GIL).
+        # (no cp314t wheel), tree-sitter (abi3 grammar wheels don't load without the GIL),
+        # gcsfs and beam (grpcio: no cp314t wheel, its sdist fails with the runner's gcc 15).
         # Their tests skip. No fallback to a sync without extras: every other extra's tests
         # would fail on the missing module and hide the real free-threading failures.
-        run: uv sync --all-extras --no-group docs${{ endsWith(matrix.python_version, 't') && ' --no-extra microsandbox --no-extra tree-sitter' || '' }}
+        run: uv sync --all-extras --no-group docs${{ endsWith(matrix.python_version, 't') && ' --no-extra microsandbox --no-extra tree-sitter --no-extra gcsfs --no-extra beam' || '' }}
 
       - name: Run tests
         # In parallel (pytest-xdist); coverage in the coverage job only
