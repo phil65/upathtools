@@ -184,4 +184,5 @@ def test_get_upath_and_cli(tmp_path):
     result = path.cli("grep TODO . -r")
     assert [m.line for r in result for m in r.matches] == ["TODO: write docs"]
     # The root is "/" on POSIX and the current drive (e.g. "D:") on Windows.
-    assert fs.get_upath().path == fs._strip_protocol(fs.root_marker)
+    # UPath drops the trailing slash of a Windows drive root ("D:/" -> "D:").
+    assert fs.get_upath().path.rstrip("/") == fs._strip_protocol(fs.root_marker).rstrip("/")
