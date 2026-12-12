@@ -683,11 +683,14 @@ async def _amake_ls_entry(path: UPath, detailed: bool) -> LsEntry | None:
 
 def _human_readable_size(size: int) -> str:
     """Convert bytes to human readable format."""
-    for unit in ("B", "K", "M", "G", "T", "P"):
-        if abs(size) < 1024:  # noqa: PLR2004
-            return f"{size:3.1f}{unit}" if unit != "B" else f"{size}{unit}"
-        size = int(size / 1024)
-    return f"{size}E"
+    if abs(size) < 1024:  # noqa: PLR2004
+        return f"{size}B"
+    value = float(size)
+    for unit in ("K", "M", "G", "T", "P"):
+        value /= 1024
+        if abs(value) < 1024:  # noqa: PLR2004
+            return f"{value:3.1f}{unit}"
+    return f"{value / 1024:3.1f}E"
 
 
 async def adiff(

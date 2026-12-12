@@ -1,5 +1,6 @@
 """Tests for the CLI-style command interface."""
 
+import pytest
 from upath import UPath
 
 from upathtools.cli_parser import execute_cli
@@ -43,3 +44,14 @@ async def test_sync_cli_wrappers_inside_running_loop(tmp_path) -> None:
     base = UPath(tmp_path)
     assert cli_ops.head("f.txt", base, n=1).strip() == "one"
     assert "two" in str(execute_cli("cat f.txt", base))
+
+
+@pytest.mark.parametrize(
+    ("size", "expected"),
+    [(512, "512B"), (1536, "1.5K"), (2_048_000, "2.0M"), (3 * 1024**3, "3.0G")],
+)
+def test_human_readable_size_keeps_fractions(size: int, expected: str):
+    """Sizes are divided as floats (2_048_000 bytes is 2.0M, not 1.0M)."""
+    from upathtools.cli_ops import _human_readable_size
+
+    assert _human_readable_size(size) == expected
