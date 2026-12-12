@@ -27,10 +27,14 @@ class AsyncUPath(ProxyUPath):
     """
 
     async def afs(self) -> AsyncFileSystem:
-        """Get async filesystem instance when possible, otherwise wrapped sync fs."""
+        """Get async filesystem instance when possible, otherwise wrapped sync fs.
+
+        Resolved through the wrapped path, not `self.fs`: a loop-bound filesystem
+        (aiohttp HTTP, S3, ...) then gets its copy for the running event loop.
+        """
         from upathtools.async_ops import get_async_fs
 
-        return await get_async_fs(self.fs)
+        return await get_async_fs(self.__wrapped__)
 
     async def aread_bytes(self) -> bytes:
         """Asynchronously read file content as bytes."""
