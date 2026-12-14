@@ -42,7 +42,7 @@ dependencies = [
   "aiofile>=3.12.3",
   "fsspec>=2026.9.0",
   "pydantic>=2.14.4",  # upathtools_config, pydantic_type
-  "ripgrep-rs>=0.5.0",
+  "ripgrep-rs>=0.5.2",  # lists files given as paths (find on a file)
   "universal-pathlib>=0.3.11",
 ]
 
