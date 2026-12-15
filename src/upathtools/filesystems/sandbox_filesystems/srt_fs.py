@@ -7,6 +7,7 @@ with configurable network and filesystem restrictions.
 import asyncio
 import base64
 import json
+import os
 from pathlib import Path
 import shlex
 import tempfile
@@ -96,8 +97,15 @@ class SRTFS(BaseAsyncFileSystem[SRTPath, SRTInfo]):
         return self._command_provider
 
     def _get_settings_file(self) -> Path:
-        """Get or create the srt settings file."""
+        """Get or create the srt settings file.
+
+        The file is in its own `denyWrite`: srt reads it for every command, and with
+        the temp directory writable sandboxed code could otherwise replace the policy
+        of every later command.
+        """
         if self._settings_file is None:
+            fd, path = tempfile.mkstemp(suffix=".json", prefix="srt-fs-settings-")
+            os.close(fd)
             settings = {
                 "network": {
                     "allowedDomains": self._allowed_domains,
@@ -109,10 +117,9 @@ class SRTFS(BaseAsyncFileSystem[SRTPath, SRTInfo]):
                 "filesystem": {
                     "denyRead": self._deny_read,
                     "allowWrite": self._allow_write,
-                    "denyWrite": self._deny_write,
+                    "denyWrite": [*self._deny_write, path],
                 },
             }
-            _fd, path = tempfile.mkstemp(suffix=".json", prefix="srt-fs-settings-")
             self._settings_file = Path(path)
             self._settings_file.write_text(json.dumps(settings, indent=2))
         return self._settings_file
