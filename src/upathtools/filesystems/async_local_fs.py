@@ -299,12 +299,13 @@ class AsyncLocalFileSystem(BaseAsyncFileSystem[LocalPath, LocalFileInfo], LocalF
         if withdirs and root and await self._isdir(root):
             out[root] = await self._info(root)
         # Report paths under the given root, not its resolved form (symlinks)
-        resolved_root = _normalize_path(abs_path)
+        # Without the trailing slash of a filesystem root ("/", "C:/"): it belongs to the rest
+        resolved_root = _normalize_path(abs_path).rstrip("/")
 
         def rename(p: str) -> str:
             name = _normalize_path(p)  # forward slashes (fsspec convention)
             if name.startswith(resolved_root):
-                name = root.rstrip("/") + name[len(resolved_root) :]
+                name = root.rstrip("/") + name[len(resolved_root) :].rstrip("/") or root
             return name
 
         for p, info in rg_result.items():

@@ -186,3 +186,23 @@ def test_get_upath_and_cli(tmp_path):
     # The root is "/" on POSIX and the current drive (e.g. "D:") on Windows.
     # UPath drops the trailing slash of a Windows drive root ("D:/" -> "D:").
     assert fs.get_upath().path.rstrip("/") == fs._strip_protocol(fs.root_marker).rstrip("/")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX root")
+@pytest.mark.parametrize("pattern", ["*", "et*", "etc/host*"])
+async def test_glob_in_the_filesystem_root(tmp_path: Path, pattern: str) -> None:
+    """The names below "/" keep their leading slash, also below a link to it."""
+    ref = fsspec.filesystem("file")
+    fs = AsyncLocalFileSystem()
+    expected = sorted(ref.glob(f"/{pattern}"))
+    assert expected
+    assert sorted(await fs._glob(f"/{pattern}")) == expected
+    link = tmp_path / "root"
+    link.symlink_to("/")
+    assert sorted(await fs._glob(f"{link}/{pattern}")) == [f"{link}{p}" for p in expected]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX root")
+async def test_find_in_the_filesystem_root_matches_fsspec() -> None:
+    expected = fsspec.filesystem("file").find("/", maxdepth=1, withdirs=True)
+    assert await AsyncLocalFileSystem()._find("/", maxdepth=1, withdirs=True) == sorted(expected)
