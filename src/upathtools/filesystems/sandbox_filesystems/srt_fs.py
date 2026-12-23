@@ -127,7 +127,8 @@ class SRTFS(BaseAsyncFileSystem[SRTPath, SRTInfo]):
     async def _run_command(self, command: str) -> tuple[str, str, int]:
         """Run a command in the sandbox and return (stdout, stderr, exit_code)."""
         settings_file = self._get_settings_file()
-        wrapped = shlex.join(["srt", "--settings", str(settings_file), command])
+        # `-c`: srt takes a positional argument as a program name, not as a shell line
+        wrapped = shlex.join(["srt", "--settings", str(settings_file), "-c", command])
         proc = await asyncio.create_subprocess_shell(
             wrapped,
             stdout=asyncio.subprocess.PIPE,
