@@ -697,7 +697,7 @@ class LinearIssueFileSystem(BaseAsyncFileSystem[LinearIssuePath, LinearIssueInfo
         msg = f"Invalid path: {'/'.join(parts)}"
         raise FileNotFoundError(msg)
 
-    ls = sync_wrapper(_ls)  # pyright: ignore[reportAssignmentType]
+    ls = sync_wrapper(_ls)
 
     async def _cat_file(
         self,
@@ -854,7 +854,7 @@ class LinearIssueFileSystem(BaseAsyncFileSystem[LinearIssuePath, LinearIssueInfo
 
         self.invalidate_cache()
 
-    pipe_file = sync_wrapper(_pipe_file)  # pyright: ignore[reportAssignmentType]
+    pipe_file = sync_wrapper(_pipe_file)
 
     async def _create_issue(
         self,
@@ -1217,7 +1217,7 @@ class LinearIssueFileSystem(BaseAsyncFileSystem[LinearIssuePath, LinearIssueInfo
             msg = f"Path not found: {path}"
             raise FileNotFoundError(msg)
 
-    rm = sync_wrapper(_rm)  # pyright: ignore[reportAssignmentType]
+    rm = sync_wrapper(_rm)
 
     def invalidate_cache(self, path: str | None = None) -> None:
         """Clear the directory cache."""

@@ -210,7 +210,7 @@ class MCPFileSystem(BaseAsyncFileSystem[MCPPath, McpInfo]):
         return [item["name"] for item in items]
 
     # Sync wrapper
-    ls = sync_wrapper(_ls)  # pyright: ignore[reportAssignmentType]
+    ls = sync_wrapper(_ls)
 
     async def _cat_file(
         self, path: str, start: int | None = None, end: int | None = None, **kwargs: Any
@@ -266,7 +266,7 @@ class MCPFileSystem(BaseAsyncFileSystem[MCPPath, McpInfo]):
             return b""
 
     # Sync wrapper
-    cat_file = sync_wrapper(_cat_file)  # pyright: ignore[reportAssignmentType]
+    cat_file = sync_wrapper(_cat_file)
 
     async def _info(self, path: str, **kwargs: Any) -> McpInfo:
         """Get file information asynchronously."""
@@ -300,7 +300,7 @@ class MCPFileSystem(BaseAsyncFileSystem[MCPPath, McpInfo]):
             return True
 
     # Sync wrapper
-    exists = sync_wrapper(_exists)  # pyright: ignore[reportAssignmentType]
+    exists = sync_wrapper(_exists)
 
     async def _isfile(self, path: str, **kwargs: Any) -> bool:
         """Check if path is a file asynchronously."""
@@ -349,7 +349,7 @@ class MCPFileSystem(BaseAsyncFileSystem[MCPPath, McpInfo]):
         msg = "MCP filesystem is read-only"
         raise NotImplementedError(msg)
 
-    mkdir = sync_wrapper(_mkdir)  # pyright: ignore[reportAssignmentType]
+    mkdir = sync_wrapper(_mkdir)
 
     async def _rmdir(self, path: str, **kwargs: Any) -> None:
         """Remove directory (not supported)."""
@@ -370,7 +370,7 @@ class MCPFileSystem(BaseAsyncFileSystem[MCPPath, McpInfo]):
         msg = "MCP filesystem is read-only"
         raise NotImplementedError(msg)
 
-    touch = sync_wrapper(_touch)  # pyright: ignore[reportAssignmentType]
+    touch = sync_wrapper(_touch)
 
     def invalidate_cache(self, path: str | None = None) -> None:
         """Invalidate the resource cache.

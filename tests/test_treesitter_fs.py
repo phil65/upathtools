@@ -93,7 +93,7 @@ def test_chained_access(example_py: Path) -> None:
     assert "test_func" in content
     # Test chained version
     with fsspec.open(url, mode="rb") as f:
-        content = f.read().decode()  # pyright: ignore[reportAttributeAccessIssue]
+        content = f.read().decode()
     assert "test_func" in content
 
 

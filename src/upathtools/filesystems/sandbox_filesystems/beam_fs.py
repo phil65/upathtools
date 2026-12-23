@@ -514,17 +514,17 @@ class BeamFS(BaseAsyncFileSystem[BeamPath, BeamInfo]):
     # This would be faster than fsspec's default _walk which does multiple _ls round trips.
 
     # Sync wrappers for async methods
-    ls = sync_wrapper(_ls)  # pyright: ignore[reportAssignmentType]
-    cat_file = sync_wrapper(_cat_file)  # pyright: ignore[reportAssignmentType]
-    pipe_file = sync_wrapper(_pipe_file)  # pyright: ignore[reportAssignmentType]
+    ls = sync_wrapper(_ls)
+    cat_file = sync_wrapper(_cat_file)
+    pipe_file = sync_wrapper(_pipe_file)
     mkdir = sync_wrapper(_mkdir)
     rm_file = sync_wrapper(_rm_file)
     rmdir = sync_wrapper(_rmdir)
-    exists = sync_wrapper(_exists)  # pyright: ignore[reportAssignmentType]
+    exists = sync_wrapper(_exists)
     isfile = sync_wrapper(_isfile)
     isdir = sync_wrapper(_isdir)
     size = sync_wrapper(_size)
     modified = sync_wrapper(_modified)
     info = sync_wrapper(_info)
     grep = sync_wrapper(_grep)
-    find = sync_wrapper(_find)  # pyright: ignore[reportAssignmentType]
+    find = sync_wrapper(_find)

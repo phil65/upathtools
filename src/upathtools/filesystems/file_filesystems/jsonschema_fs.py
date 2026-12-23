@@ -281,7 +281,7 @@ class JsonSchemaFileSystem(BaseAsyncFileFileSystem[JsonSchemaPath, JsonSchemaInf
                     protocol=self.target_protocol,
                     **self.target_options,
                 ) as f:
-                    content = f.read()  # pyright: ignore[reportAttributeAccessIssue]
+                    content = f.read()
                 if self.schema_url.endswith((".yaml", ".yml")):
                     import yaml
 
@@ -452,7 +452,7 @@ class JsonSchemaFileSystem(BaseAsyncFileFileSystem[JsonSchemaPath, JsonSchemaInf
     ) -> list[JsonSchemaInfo] | list[str]:
         """List JSON Schema contents."""
         schema = self._load_schema()
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
 
         if not path:
             # Root level - show available sections
@@ -746,7 +746,7 @@ class JsonSchemaFileSystem(BaseAsyncFileFileSystem[JsonSchemaPath, JsonSchemaInf
     def _get_content(self, path: str) -> bytes:
         """Get the raw content bytes for a path."""
         schema = self._load_schema()
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
         parts = path.split("/") if path else []
 
         if not parts or parts[-1] == "__raw__":
@@ -821,7 +821,7 @@ class JsonSchemaFileSystem(BaseAsyncFileFileSystem[JsonSchemaPath, JsonSchemaInf
     async def _info(self, path: str, **kwargs: Any) -> JsonSchemaInfo:
         """Get info about a path."""
         schema = self._load_schema()
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
 
         if not path:
             return JsonSchemaInfo(
@@ -878,7 +878,7 @@ class JsonSchemaFileSystem(BaseAsyncFileFileSystem[JsonSchemaPath, JsonSchemaInf
         Returns:
             True if path is a directory (has navigable children), False otherwise
         """
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
 
         if not path:
             # Root is always a directory

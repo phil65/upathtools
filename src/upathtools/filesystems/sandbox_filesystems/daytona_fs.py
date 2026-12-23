@@ -520,18 +520,18 @@ class DaytonaFS(BaseAsyncFileSystem[DaytonaPath, DaytonaInfo]):
             await fs.chmod(path, mode=f"{mode & 0o7777:o}")
 
     # Sync wrappers for async methods
-    ls = sync_wrapper(_ls)  # pyright: ignore[reportAssignmentType]
-    cat_file = sync_wrapper(_cat_file)  # pyright: ignore[reportAssignmentType]
+    ls = sync_wrapper(_ls)
+    cat_file = sync_wrapper(_cat_file)
     get_file = sync_wrapper(_get_file)
-    put_file = sync_wrapper(_put_file)  # pyright: ignore[reportAssignmentType]
-    pipe_file = sync_wrapper(_pipe_file)  # pyright: ignore[reportAssignmentType]
+    put_file = sync_wrapper(_put_file)
+    pipe_file = sync_wrapper(_pipe_file)
     cp_file = sync_wrapper(_cp_file)
     mkdir = sync_wrapper(_mkdir)
     makedirs = sync_wrapper(_makedirs)
     rm_file = sync_wrapper(_rm_file)
     rm = sync_wrapper(_rm)
     rmdir = sync_wrapper(_rmdir)
-    exists = sync_wrapper(_exists)  # pyright: ignore[reportAssignmentType]
+    exists = sync_wrapper(_exists)
     isfile = sync_wrapper(_isfile)
     isdir = sync_wrapper(_isdir)
     size = sync_wrapper(_size)
@@ -539,7 +539,7 @@ class DaytonaFS(BaseAsyncFileSystem[DaytonaPath, DaytonaInfo]):
     info = sync_wrapper(_info)
     mv = sync_wrapper(_mv)
     mv_file = sync_wrapper(_mv_file)
-    find = sync_wrapper(_find)  # pyright: ignore[reportAssignmentType]
+    find = sync_wrapper(_find)
     grep = sync_wrapper(_grep)
     chmod = sync_wrapper(_chmod)
 

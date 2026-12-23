@@ -261,7 +261,7 @@ class HTTPFileSystem(BaseAsyncFileSystem[HttpPath, HttpInfo]):
             return [cast("HttpInfo", info) for info in out if isinstance(info, dict)]
         return sorted(name for name in out if isinstance(name, str))
 
-    ls = sync_wrapper(_ls)  # pyright: ignore[reportAssignmentType]
+    ls = sync_wrapper(_ls)
 
     def _raise_not_found_for_status(self, response: httpx2.Response, url: str) -> None:
         """Raise FileNotFoundError for 404s, otherwise raises HTTP errors."""
@@ -632,7 +632,7 @@ class HTTPFile(AbstractBufferedFile):
             fs=fs,
             path=url,
             mode=mode,
-            block_size=block_size,  # pyright: ignore
+            block_size=block_size,
             cache_type=cache_type,
             cache_options=cache_options,
             **kwargs,
@@ -826,7 +826,7 @@ class HTTPStreamFile(AbstractBufferedFile):
             # Read all remaining data
             chunks = [self._content_buffer]
             assert self._stream
-            async for chunk in self._stream:  # pyright: ignore
+            async for chunk in self._stream:
                 chunks.append(chunk)  # noqa: PERF401
             self._content_buffer = b""
             data = b"".join(chunks)
@@ -846,7 +846,7 @@ class HTTPStreamFile(AbstractBufferedFile):
         try:
             assert self._stream
             while bytes_needed > 0:
-                chunk = await self._stream.__anext__()  # pyright: ignore
+                chunk = await self._stream.__anext__()
                 result.append(chunk)
                 bytes_needed -= len(chunk)
         except StopAsyncIteration:
@@ -862,11 +862,11 @@ class HTTPStreamFile(AbstractBufferedFile):
         self.loc += num
         return data[:num]
 
-    read = sync_wrapper(_read)  # pyright: ignore[reportAssignmentType]
+    read = sync_wrapper(_read)
 
     async def _close(self) -> None:
         assert self.r
-        await self.r.aclose()  # pyright: ignore
+        await self.r.aclose()
 
     def close(self) -> None:
         asyncio.run_coroutine_threadsafe(self._close(), self.loop)

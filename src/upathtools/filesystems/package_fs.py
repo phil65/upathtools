@@ -95,7 +95,7 @@ class PackageFileSystem(BaseAsyncFileSystem[PackagePath, PackageInfo]):
     ) -> Sequence[str | PackageInfo]:
         """List contents of a path within the package."""
         path = path.removesuffix(".py")
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
         module_name = self.package  # Construct full module name
         if path:
             module_name = f"{module_name}.{path.replace('/', '.')}"
@@ -146,7 +146,7 @@ class PackageFileSystem(BaseAsyncFileSystem[PackagePath, PackageInfo]):
 
     async def _info(self, path: str, **kwargs: Any) -> PackageInfo:
         """Get info about a path."""
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
 
         # Construct full module name
         module_name = self.package
@@ -179,7 +179,7 @@ class PackageFileSystem(BaseAsyncFileSystem[PackagePath, PackageInfo]):
         Returns:
             True if path is a package (has __path__), False otherwise
         """
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
         if not path:  # Root is always a directory
             return True
         module_name = self.package  # Construct full module name
@@ -202,7 +202,7 @@ class PackageFileSystem(BaseAsyncFileSystem[PackagePath, PackageInfo]):
     def _get_content(self, path: str) -> bytes:
         """Get the raw content bytes for a path."""
         path = path.removesuffix(".py")
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
         # Construct full module name
         module_name = self.package
         if path:

@@ -481,7 +481,7 @@ class TreeSitterFileSystem(BaseAsyncFileFileSystem[TreeSitterPath, TreeSitterInf
             return self._root
 
         current = self._root
-        parts = self._strip_protocol(path).strip("/").split("/")  # pyright: ignore[reportAttributeAccessIssue]
+        parts = self._strip_protocol(path).strip("/").split("/")
 
         for part in parts:
             if part not in current.children:

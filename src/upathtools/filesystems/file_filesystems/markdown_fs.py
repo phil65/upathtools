@@ -177,7 +177,7 @@ class MarkdownFileSystem(BaseAsyncFileFileSystem[MarkdownPath, MarkdownInfo]):
             protocol=self.target_protocol,
             **self.target_options,
         ) as f:
-            self._content = f.read()  # pyright: ignore
+            self._content = f.read()
 
         self._parse_content()
 
@@ -258,7 +258,7 @@ class MarkdownFileSystem(BaseAsyncFileFileSystem[MarkdownPath, MarkdownInfo]):
             return self._root
 
         current = self._root
-        parts = self._strip_protocol(path).strip("/").split("/")  # pyright: ignore[reportAttributeAccessIssue]
+        parts = self._strip_protocol(path).strip("/").split("/")
 
         for part in parts:
             if part not in current.children:

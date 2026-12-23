@@ -700,7 +700,7 @@ class GistFileSystem(BaseAsyncFileSystem[GistPath, GistInfo]):
         else:
             return True
 
-    exists = sync_wrapper(_exists)  # pyright: ignore
+    exists = sync_wrapper(_exists)
 
     async def _isdir(self, path: str, **kwargs: Any) -> bool:
         """Check if path is a directory."""
@@ -709,7 +709,7 @@ class GistFileSystem(BaseAsyncFileSystem[GistPath, GistInfo]):
 
         try:
             info = await self._info(path, **kwargs)
-            return info["type"] == "directory"  # pyright: ignore[reportTypedDictNotRequiredAccess]
+            return info["type"] == "directory"
         except FileNotFoundError:
             return False
 
@@ -719,7 +719,7 @@ class GistFileSystem(BaseAsyncFileSystem[GistPath, GistInfo]):
         """Check if path is a file."""
         try:
             info = await self._info(path, **kwargs)
-            return info["type"] == "file"  # pyright: ignore[reportTypedDictNotRequiredAccess]
+            return info["type"] == "file"
         except FileNotFoundError:
             return False
 

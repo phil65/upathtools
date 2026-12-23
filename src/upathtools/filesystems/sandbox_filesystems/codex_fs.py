@@ -276,15 +276,15 @@ class CodexFS(BaseAsyncFileSystem[CodexPath, CodexInfo]):
             raise OSError(f"Failed to get creation time for {path}: {exc}") from exc
 
     # Sync wrappers
-    ls = sync_wrapper(_ls)  # pyright: ignore[reportAssignmentType]
-    cat_file = sync_wrapper(_cat_file)  # pyright: ignore[reportAssignmentType]
-    pipe_file = sync_wrapper(_pipe_file)  # pyright: ignore[reportAssignmentType]
+    ls = sync_wrapper(_ls)
+    cat_file = sync_wrapper(_cat_file)
+    pipe_file = sync_wrapper(_pipe_file)
     mkdir = sync_wrapper(_mkdir)
     rm_file = sync_wrapper(_rm_file)
     rmdir = sync_wrapper(_rmdir)
-    rm = sync_wrapper(_rm)  # pyright: ignore[reportAssignmentType]
+    rm = sync_wrapper(_rm)
     cp_file = sync_wrapper(_cp_file)
-    exists = sync_wrapper(_exists)  # pyright: ignore[reportAssignmentType]
+    exists = sync_wrapper(_exists)
     isfile = sync_wrapper(_isfile)
     isdir = sync_wrapper(_isdir)
     info = sync_wrapper(_info)

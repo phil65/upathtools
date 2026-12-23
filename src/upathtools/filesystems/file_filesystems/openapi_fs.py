@@ -219,7 +219,7 @@ class OpenAPIFileSystem(BaseAsyncFileFileSystem[OpenAPIPath, OpenApiInfo]):
             else:
                 # Local file
                 with fsspec.open(self.spec_url, "r") as f:
-                    content = f.read()  # pyright: ignore[reportAttributeAccessIssue]
+                    content = f.read()
                 if self.spec_url.endswith((".yaml", ".yml")):
                     try:
                         import yaml
@@ -318,7 +318,7 @@ class OpenAPIFileSystem(BaseAsyncFileFileSystem[OpenAPIPath, OpenApiInfo]):
         """List OpenAPI specification contents."""
         self._load_spec()
         assert self._spec is not None
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
         if not path:
             # Root - show main sections
             items = [
@@ -591,7 +591,7 @@ class OpenAPIFileSystem(BaseAsyncFileFileSystem[OpenAPIPath, OpenApiInfo]):
         self._load_spec()
         assert self._spec is not None
 
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
 
         if not path:
             # Return full spec as JSON
@@ -815,7 +815,7 @@ class OpenAPIFileSystem(BaseAsyncFileFileSystem[OpenAPIPath, OpenApiInfo]):
         self._load_spec()
         assert self._spec is not None
 
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
 
         if not path:
             # Root spec info
@@ -913,7 +913,7 @@ class OpenAPIFileSystem(BaseAsyncFileFileSystem[OpenAPIPath, OpenApiInfo]):
         """Check if path is a directory (has navigable children)."""
         self._load_spec()
         assert self._spec is not None
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
         if not path:
             # Root is always a directory
             return True

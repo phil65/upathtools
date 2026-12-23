@@ -94,7 +94,7 @@ class DistributionFileSystem(BaseAsyncFileSystem[DistributionPath, DistributionI
 
     def _normalize_path(self, path: str) -> str:
         """Convert any path format to internal path format."""
-        clean_path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        clean_path = self._strip_protocol(path).strip("/")
         return clean_path.replace(".", "/")
 
     async def _isdir(self, path: str) -> bool:

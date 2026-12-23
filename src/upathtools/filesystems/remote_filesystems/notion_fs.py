@@ -407,13 +407,13 @@ class NotionFileSystem(BaseAsyncFileSystem[NotionPath, NotionInfo]):
 
     # Sync wrappers
     ls = sync_wrapper(_ls)
-    exists = sync_wrapper(_exists)  # pyright: ignore[reportAssignmentType]
+    exists = sync_wrapper(_exists)
     mkdir = sync_wrapper(_mkdir)
     makedirs = sync_wrapper(_makedirs)
     rm = sync_wrapper(_rm)
     rm_file = sync_wrapper(_rm_file)
     rmdir = sync_wrapper(_rmdir)
-    cat_file = sync_wrapper(_cat_file)  # pyright: ignore[reportAssignmentType]
+    cat_file = sync_wrapper(_cat_file)
     pipe_file = sync_wrapper(_pipe_file)
     info = sync_wrapper(_info)
     isdir = sync_wrapper(_isdir)

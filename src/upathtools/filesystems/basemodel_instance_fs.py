@@ -80,7 +80,7 @@ class BaseModelInstanceFileSystem(
         **kwargs: Any,
     ) -> list[BaseModelInstanceInfo] | list[str]:
         """List instance fields and values."""
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
 
         try:
             current_obj, field_name = _get_nested_value_at_path(self.instance, path)
@@ -199,7 +199,7 @@ class BaseModelInstanceFileSystem(
 
     async def _isdir(self, path: str) -> bool:
         """Check if path is a directory (BaseModel instance, list, or dict)."""
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
 
         if not path:
             # Root is always a directory
@@ -237,7 +237,7 @@ class BaseModelInstanceFileSystem(
 
     def _get_content(self, path: str) -> bytes:  # noqa: PLR0911
         """Get the raw content bytes for a path."""
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
 
         if not path:
             # Return instance JSON
@@ -354,7 +354,7 @@ class BaseModelInstanceFileSystem(
 
     async def _info(self, path: str, **kwargs: Any) -> BaseModelInstanceInfo:
         """Get detailed info about an instance field or value."""
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
 
         if not path:
             # Root instance info

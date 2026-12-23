@@ -395,7 +395,7 @@ class WrapperFileSystem(AsyncFileSystem):
         upath_cls = get_upath_class(protocol)
         assert upath_cls
         path_obj = upath_cls(path if path is not None else self.root_marker)
-        path_obj._fs_cached = self  # pyright: ignore[reportAttributeAccessIssue]
+        path_obj._fs_cached = self
 
         if as_async:
             return AsyncUPath._from_upath(path_obj)
@@ -736,19 +736,19 @@ class WrapperFileSystem(AsyncFileSystem):
 
     # Explicit sync wrappers for commonly used methods
     info = sync_wrapper(_info)
-    ls = sync_wrapper(_ls)  # pyright: ignore[reportAssignmentType]
+    ls = sync_wrapper(_ls)
     mkdir = sync_wrapper(_mkdir)
     rmdir = sync_wrapper(_rmdir)
-    mv = sync_wrapper(_mv)  # pyright: ignore[reportAssignmentType]
-    copy = sync_wrapper(_copy)  # pyright: ignore[reportAssignmentType]
-    put_file = sync_wrapper(_put_file)  # pyright: ignore[reportAssignmentType]
-    get_file = sync_wrapper(_get_file)  # pyright: ignore[reportAssignmentType]
-    find = sync_wrapper(_find)  # pyright: ignore[reportAssignmentType]
-    glob = sync_wrapper(_glob)  # pyright: ignore[reportAssignmentType]
-    du = sync_wrapper(_du)  # pyright: ignore[reportAssignmentType]
+    mv = sync_wrapper(_mv)
+    copy = sync_wrapper(_copy)
+    put_file = sync_wrapper(_put_file)
+    get_file = sync_wrapper(_get_file)
+    find = sync_wrapper(_find)
+    glob = sync_wrapper(_glob)
+    du = sync_wrapper(_du)
     size = sync_wrapper(_size)
     isfile = sync_wrapper(_isfile)
-    checksum = sync_wrapper(_checksum)  # pyright: ignore[reportAssignmentType]
+    checksum = sync_wrapper(_checksum)
     modified = sync_wrapper(_modified)
 
     def __repr__(self) -> str:

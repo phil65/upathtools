@@ -500,12 +500,12 @@ class DelegatingFileSystem(AsyncFileSystem):
 
     # Sync wrappers
     info = sync_wrapper(_info)
-    ls = sync_wrapper(_ls)  # pyright: ignore[reportAssignmentType]
-    cat_file = sync_wrapper(_cat_file)  # pyright: ignore[reportAssignmentType]
-    exists = sync_wrapper(_exists)  # pyright: ignore[reportAssignmentType]
+    ls = sync_wrapper(_ls)
+    cat_file = sync_wrapper(_cat_file)
+    exists = sync_wrapper(_exists)
     isdir = sync_wrapper(_isdir)
     isfile = sync_wrapper(_isfile)
-    pipe_file = sync_wrapper(_pipe_file)  # pyright: ignore[reportAssignmentType]
+    pipe_file = sync_wrapper(_pipe_file)
     rm_file = sync_wrapper(_rm_file)
     rm = sync_wrapper(_rm)
     makedirs = sync_wrapper(_makedirs)

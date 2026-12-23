@@ -289,7 +289,7 @@ def test_openapi_fs_chaining(spec_file):
 
     # Test that we can access via chaining
     with fsspec.open(url, mode="rb") as f:
-        content = f.read().decode()  # pyright: ignore[reportAttributeAccessIssue]
+        content = f.read().decode()
 
     # Should get the raw OpenAPI spec
     import json

@@ -464,7 +464,7 @@ def create_flat_union_path(paths: Sequence[JoinablePathLike]) -> UPath:
     """
     flat_fs = FlatUnionFileSystem(filesystems=paths)
     p = UPath("flatunion://")
-    p._fs_cached = flat_fs  # pyright: ignore[reportAttributeAccessIssue]
+    p._fs_cached = flat_fs
     return p
 
 

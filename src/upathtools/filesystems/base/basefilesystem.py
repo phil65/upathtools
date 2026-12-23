@@ -706,7 +706,7 @@ class BaseAsyncFileSystem[TPath: UPath, TInfoDict: Mapping[str, Any] = dict[str,
         full_path = raw_path if raw_path.startswith(prefix) else prefix + raw_path
         _ensure_upath_registered(self.protocol, self.upath_cls)
         path_obj = self.upath_cls(full_path)
-        path_obj._fs_cached = self  # pyright: ignore[reportAttributeAccessIssue]
+        path_obj._fs_cached = self
 
         if as_async:
             return AsyncUPath._from_upath(path_obj)
@@ -882,7 +882,7 @@ class BaseFileSystem[TPath: UPath, TInfoDict: Mapping[str, Any] = dict[str, Any]
         Returns:
             List of matching paths, or dict of path -> info if detail=True
         """
-        return super().glob(path, maxdepth=maxdepth, detail=detail, **kwargs)  # pyright: ignore[reportReturnType]
+        return super().glob(path, maxdepth=maxdepth, detail=detail, **kwargs)
 
     @overload
     def jq(
@@ -1034,7 +1034,7 @@ class BaseFileSystem[TPath: UPath, TInfoDict: Mapping[str, Any] = dict[str, Any]
         full_path = raw_path if raw_path.startswith(prefix) else prefix + raw_path
         _ensure_upath_registered(self.protocol, self.upath_cls)
         path_obj = self.upath_cls(full_path)
-        path_obj._fs_cached = self  # pyright: ignore[reportAttributeAccessIssue]
+        path_obj._fs_cached = self
 
         if as_async:
             return AsyncUPath._from_upath(path_obj)

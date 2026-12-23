@@ -126,7 +126,7 @@ class AsyncLocalFileSystem(BaseAsyncFileSystem[LocalPath, LocalFileInfo], LocalF
 
         raw_path = path if path is not None else self.root_marker
         path_obj = LocalPath(self._strip_protocol(raw_path), protocol="asynclocal")
-        path_obj._fs_cached = self  # pyright: ignore[reportAttributeAccessIssue]
+        path_obj._fs_cached = self
         if as_async:
             return _AsyncUPath._from_upath(path_obj)
         return path_obj

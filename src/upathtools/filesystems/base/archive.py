@@ -44,7 +44,7 @@ class AbstractArchiveFileSystem(AbstractFileSystem):
 
     def info(self, path: str, **kwargs: Any) -> dict[str, Any]:
         dir_cache = self._get_dirs()
-        path = self._strip_protocol(path)  # pyright: ignore[reportAssignmentType]
+        path = self._strip_protocol(path)
         if path in {"", "/"} and self.dir_cache:
             return {"name": "", "type": "directory", "size": 0}
         if path in dir_cache:

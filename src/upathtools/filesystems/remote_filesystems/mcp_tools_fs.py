@@ -308,7 +308,7 @@ class MCPToolsFileSystem(BaseAsyncFileSystem[MCPToolsPath, McpToolInfo]):
 
         return []
 
-    ls = sync_wrapper(_ls)  # pyright: ignore[reportAssignmentType]
+    ls = sync_wrapper(_ls)
 
     async def _cat_file(
         self,
@@ -339,7 +339,7 @@ class MCPToolsFileSystem(BaseAsyncFileSystem[MCPToolsPath, McpToolInfo]):
             return content_bytes[start:end]
         return content_bytes
 
-    cat_file = sync_wrapper(_cat_file)  # pyright: ignore[reportAssignmentType]
+    cat_file = sync_wrapper(_cat_file)
 
     async def _info(self, path: str, **kwargs: Any) -> McpToolInfo:
         """Get file information."""
@@ -386,7 +386,7 @@ class MCPToolsFileSystem(BaseAsyncFileSystem[MCPToolsPath, McpToolInfo]):
         else:
             return True
 
-    exists = sync_wrapper(_exists)  # pyright: ignore[reportAssignmentType]
+    exists = sync_wrapper(_exists)
 
     async def _isfile(self, path: str, **kwargs: Any) -> bool:
         """Check if path is a file."""
@@ -462,7 +462,7 @@ class MCPToolsFileSystem(BaseAsyncFileSystem[MCPToolsPath, McpToolInfo]):
         msg = "MCPToolsFileSystem is read-only"
         raise NotImplementedError(msg)
 
-    touch = sync_wrapper(_touch)  # pyright: ignore[reportAssignmentType]
+    touch = sync_wrapper(_touch)
 
 
 def _tool_to_filename(tool_name: str) -> str:

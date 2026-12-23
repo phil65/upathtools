@@ -141,7 +141,7 @@ class AppwriteFileSystem(BaseAsyncFileSystem[AppwritePath, AppwriteInfo]):
         - file_id          (uses default bucket if set)
         """
         original_path = path
-        path = self._strip_protocol(path)  # pyright: ignore
+        path = self._strip_protocol(path)
         path = path.strip("/")
 
         # Empty path or root
@@ -185,7 +185,7 @@ class AppwriteFileSystem(BaseAsyncFileSystem[AppwritePath, AppwriteInfo]):
         """List files in a bucket or path."""
         # Strip protocol but preserve trailing slash
         original_path = path
-        path = self._strip_protocol(path)  # pyright: ignore
+        path = self._strip_protocol(path)
         has_trailing_slash = original_path.rstrip("/") != original_path
 
         # Root path lists buckets
@@ -376,7 +376,7 @@ class AppwriteFileSystem(BaseAsyncFileSystem[AppwritePath, AppwriteInfo]):
 
     async def _info(self, path: str, **kwargs: Any) -> AppwriteInfo:
         """Get info about a file or directory."""
-        path = self._strip_protocol(path)  # pyright: ignore
+        path = self._strip_protocol(path)
 
         if not path or path == "/":
             return AppwriteInfo(
@@ -505,7 +505,7 @@ class AppwriteFileSystem(BaseAsyncFileSystem[AppwritePath, AppwriteInfo]):
         else:
             return content
 
-    cat_file = sync_wrapper(_cat_file)  # pyright: ignore[reportAssignmentType]
+    cat_file = sync_wrapper(_cat_file)
 
     async def _pipe_file(self, path: str, value: bytes, **kwargs: Any) -> None:
         """Write bytes to a file.
@@ -611,7 +611,7 @@ class AppwriteFileSystem(BaseAsyncFileSystem[AppwritePath, AppwriteInfo]):
             FileNotFoundError: If the path doesn't exist
             ValueError: If trying to delete a non-empty directory without recursive=True
         """
-        path = self._strip_protocol(path)  # pyright: ignore
+        path = self._strip_protocol(path)
 
         if not path or path == "/":
             if not recursive:
@@ -704,7 +704,7 @@ class AppwriteFileSystem(BaseAsyncFileSystem[AppwritePath, AppwriteInfo]):
         Returns:
             True if path is a directory, False otherwise
         """
-        path = self._strip_protocol(path)  # pyright: ignore
+        path = self._strip_protocol(path)
 
         if not path or path == "/":
             return True
@@ -755,7 +755,7 @@ class AppwriteFileSystem(BaseAsyncFileSystem[AppwritePath, AppwriteInfo]):
         Returns:
             True if path is a file, False otherwise
         """
-        path = self._strip_protocol(path)  # pyright: ignore
+        path = self._strip_protocol(path)
 
         if not path or path == "/":
             return False
@@ -782,14 +782,14 @@ class AppwriteFileSystem(BaseAsyncFileSystem[AppwritePath, AppwriteInfo]):
         Returns:
             True if path exists, False otherwise
         """
-        path = self._strip_protocol(path)  # pyright: ignore
+        path = self._strip_protocol(path)
 
         if not path or path == "/":
             return True
 
         return await self._isfile(path) or await self._isdir(path)
 
-    exists = sync_wrapper(_exists)  # pyright: ignore
+    exists = sync_wrapper(_exists)
 
     def _open(
         self,

@@ -83,7 +83,7 @@ async def test_beam_directory_operations(shared_beam_fs: BeamFS):
     assert file_items[0]["type"] == "file"
 
     names = await shared_beam_fs._ls(test_dir, detail=False)
-    assert any(name.endswith("nested.txt") for name in names)  # pyright: ignore[reportAttributeAccessIssue]
+    assert any(name.endswith("nested.txt") for name in names)
 
     # Cleanup
     await shared_beam_fs._rm_file(test_file)

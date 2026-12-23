@@ -157,7 +157,7 @@ class BaseModelFileSystem(BaseAsyncFileSystem[BaseModelPath, BaseModelInfo]):
         self, path: str, detail: bool = True, **kwargs: Any
     ) -> list[BaseModelInfo] | list[str]:
         """List model fields and special paths."""
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
 
         try:
             current_model, field_name = self._get_nested_model_at_path(path)
@@ -227,7 +227,7 @@ class BaseModelFileSystem(BaseAsyncFileSystem[BaseModelPath, BaseModelInfo]):
 
     def _get_content(self, path: str) -> bytes:  # noqa: PLR0911
         """Get the raw content bytes for a path."""
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
 
         if not path:
             # Return model schema
@@ -355,7 +355,7 @@ class BaseModelFileSystem(BaseAsyncFileSystem[BaseModelPath, BaseModelInfo]):
 
     async def _isdir(self, path: str) -> bool:
         """Check if path is a directory (model or nested model field)."""
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
 
         if not path:
             # Root is always a directory
@@ -377,7 +377,7 @@ class BaseModelFileSystem(BaseAsyncFileSystem[BaseModelPath, BaseModelInfo]):
 
     async def _info(self, path: str, **kwargs: Any) -> BaseModelInfo:
         """Get detailed info about a model or field."""
-        path = self._strip_protocol(path).strip("/")  # pyright: ignore[reportAttributeAccessIssue]
+        path = self._strip_protocol(path).strip("/")
 
         if not path:
             # Root model info

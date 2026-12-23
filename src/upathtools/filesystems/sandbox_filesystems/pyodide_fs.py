@@ -261,14 +261,14 @@ class PyodideFS(BaseAsyncFileFileSystem[PyodidePath, PyodideFileInfo]):  # type:
         return info.get("mtime") or 0.0
 
     # Sync wrapper methods
-    ls = sync_wrapper(_ls)  # pyright: ignore[reportAssignmentType]
-    cat_file = sync_wrapper(_cat_file)  # pyright: ignore[reportAssignmentType]
-    pipe_file = sync_wrapper(_pipe_file)  # pyright: ignore[reportAssignmentType]
+    ls = sync_wrapper(_ls)
+    cat_file = sync_wrapper(_cat_file)
+    pipe_file = sync_wrapper(_pipe_file)
     mkdir = sync_wrapper(_mkdir)
     rm_file = sync_wrapper(_rm_file)
     rmdir = sync_wrapper(_rmdir)
-    rm = sync_wrapper(_rm)  # pyright: ignore[reportAssignmentType]
-    exists = sync_wrapper(_exists)  # pyright: ignore[reportAssignmentType]
+    rm = sync_wrapper(_rm)
+    exists = sync_wrapper(_exists)
     info = sync_wrapper(_info)
     isfile = sync_wrapper(_isfile)
     isdir = sync_wrapper(_isdir)

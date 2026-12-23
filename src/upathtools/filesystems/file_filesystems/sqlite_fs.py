@@ -254,7 +254,7 @@ class SqliteFileSystem(BaseAsyncFileFileSystem[SqlitePath, SqliteInfo]):
 
         return items
 
-    ls = sync_wrapper(_ls)  # pyright: ignore[reportAssignmentType]
+    ls = sync_wrapper(_ls)
 
     async def _cat_file(
         self, path: str, start: int | None = None, end: int | None = None, **kwargs: Any
@@ -298,7 +298,7 @@ class SqliteFileSystem(BaseAsyncFileFileSystem[SqlitePath, SqliteInfo]):
 
             return content
 
-    cat_file = sync_wrapper(_cat_file)  # pyright: ignore[reportAssignmentType]
+    cat_file = sync_wrapper(_cat_file)
 
     async def _get_schema(self) -> bytes:
         """Get full database schema."""
@@ -409,7 +409,7 @@ class SqliteFileSystem(BaseAsyncFileFileSystem[SqlitePath, SqliteInfo]):
         else:
             return True
 
-    exists = sync_wrapper(_exists)  # pyright: ignore[reportAssignmentType]
+    exists = sync_wrapper(_exists)
 
     async def _isdir(self, path: str, **kwargs: Any) -> bool:
         """Check if path is a directory."""
@@ -493,7 +493,7 @@ class SqliteFileSystem(BaseAsyncFileFileSystem[SqlitePath, SqliteInfo]):
         # Return barebone info dicts
         return {t: SqliteInfo(name=t, type="file", size=0) for t in matches}
 
-    glob = sync_wrapper(_glob)  # pyright: ignore[reportAssignmentType]
+    glob = sync_wrapper(_glob)
 
     async def _grep(
         self,

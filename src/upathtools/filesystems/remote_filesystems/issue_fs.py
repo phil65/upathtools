@@ -291,7 +291,7 @@ class IssueFileSystem(BaseAsyncFileSystem[IssuePath, IssueInfo]):
             return results
         return [f["name"] for f in results]
 
-    ls = sync_wrapper(_ls)  # pyright: ignore[reportAssignmentType]
+    ls = sync_wrapper(_ls)
 
     async def _cat_file(
         self,
@@ -428,7 +428,7 @@ class IssueFileSystem(BaseAsyncFileSystem[IssuePath, IssueInfo]):
 
         self.invalidate_cache()
 
-    pipe_file = sync_wrapper(_pipe_file)  # pyright: ignore[reportAssignmentType]
+    pipe_file = sync_wrapper(_pipe_file)
 
     async def _info(self, path: str, **kwargs: Any) -> IssueInfo:
         """Get info for a path."""

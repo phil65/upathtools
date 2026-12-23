@@ -492,10 +492,10 @@ class GithubFileSystem(BaseAsyncFileSystem[GithubPath, GithubInfo]):
     ls = sync_wrapper(_ls)
     isfile = sync_wrapper(_isfile)
     isdir = sync_wrapper(_isdir)
-    exists = sync_wrapper(_exists)  # pyright: ignore[reportAssignmentType]
+    exists = sync_wrapper(_exists)
     info = sync_wrapper(_info)
-    pipe_file = sync_wrapper(_pipe_file)  # pyright: ignore[reportAssignmentType]
-    cat_file = sync_wrapper(_cat_file)  # pyright: ignore[reportAssignmentType]
+    pipe_file = sync_wrapper(_pipe_file)
+    cat_file = sync_wrapper(_cat_file)
 
 
 if __name__ == "__main__":

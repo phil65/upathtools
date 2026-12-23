@@ -89,7 +89,7 @@ async def sync_operations_example():
 
         print("📖 Reading file synchronously...")
         read_content = fs.cat_file(test_file)
-        print(f"Content: {read_content.decode()}")  # pyright: ignore[reportAttributeAccessIssue]
+        print(f"Content: {read_content.decode()}")
 
         # Clean up
         fs.rm_file(test_file)

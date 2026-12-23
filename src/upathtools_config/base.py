@@ -125,7 +125,7 @@ class FileSystemConfig(BaseModel):
         else:
             protocol = target.protocol if isinstance(target.protocol, str) else target.protocol[0]
             upath = UPath(path or target.root_marker, protocol=protocol)
-        upath._fs_cached = fs  # pyright: ignore[reportAttributeAccessIssue]
+        upath._fs_cached = fs
         return upath
 
 

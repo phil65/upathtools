@@ -353,7 +353,7 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
                     return f.read(end - start)
             return f.read()
 
-    cat_file = sync_wrapper(_cat_file)  # pyright: ignore
+    cat_file = sync_wrapper(_cat_file)
 
     async def _pipe_file(self, path: str, value: bytes, **kwargs: Any) -> None:
         """Write content to a wiki page.
@@ -390,7 +390,7 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
 
         self.dircache.clear()  # Invalidate cache
 
-    pipe_file = sync_wrapper(_pipe_file)  # pyright: ignore[reportAssignmentType]
+    pipe_file = sync_wrapper(_pipe_file)
 
     async def _rm_file(self, path: str, **kwargs: Any) -> None:
         """Delete a wiki page.
@@ -504,7 +504,7 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
         file_path = pathlib.Path(self.temp_dir) / path
         return file_path.exists()
 
-    exists = sync_wrapper(_exists)  # pyright: ignore
+    exists = sync_wrapper(_exists)
 
     async def _isdir(self, path: str, **kwargs: Any) -> bool:
         """Check if path is a directory.

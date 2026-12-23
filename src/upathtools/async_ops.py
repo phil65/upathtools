@@ -654,7 +654,7 @@ async def fsspec_grep(
         file_infos = await fs._glob(glob_path, detail=True)
         file_paths = [
             p
-            for p, info in file_infos.items()  # pyright: ignore[reportAttributeAccessIssue]
+            for p, info in file_infos.items()
             if not await is_directory(fs, p, entry_type=info.get("type"))
         ]
 
