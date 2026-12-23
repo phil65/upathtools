@@ -209,10 +209,8 @@ docs = [
 ]
 lint = [
   # Only add below (Copier)
-  # Pinned on purpose: CI, pre-commit and editors all run exactly these versions.
-  # Bump them here (template) and roll out via `copier update`.
-  "ruff==0.17.6",
-  "ty==0.0.110",
+  "ruff",
+  "ty",
   "types-Authlib",
   "types-PyYAML",
   "types-Pygments",
@@ -468,9 +466,9 @@ python-platform = "all"
 
 [tool.uv]
 default-groups = ["dev", "lint", "docs"]
-# microsandbox 0.8.5 was published with wheels for arm64 only (no Linux x86_64 or
-# Windows wheel): the universal lock picked it and `uv sync --all-extras` failed there.
-constraint-dependencies = ["microsandbox!=0.8.5"]
+# microsandbox 0.8.6 and 0.8.7 were published without a Linux x86_64 or Windows wheel:
+# the universal lock picks the newest and `uv sync --all-extras` fails there.
+constraint-dependencies = ["microsandbox!=0.8.6,!=0.8.7"]
 override-dependencies = [
   "logfire>=4.0.0",
   # "agentpool>=1.15.0",
