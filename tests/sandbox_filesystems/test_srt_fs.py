@@ -9,7 +9,7 @@ import tempfile
 
 import pytest
 
-from upathtools.filesystems.sandbox_filesystems.srt_fs import SRTFS
+from upathtools.filesystems.sandbox_filesystems.srt_fs import SRTFS, write_srt_settings
 
 
 def test_settings_file_is_write_protected_in_the_sandbox() -> None:
@@ -18,7 +18,7 @@ def test_settings_file_is_write_protected_in_the_sandbox() -> None:
     path = fs._get_settings_file()
     try:
         settings = json.loads(path.read_text())
-        assert settings["filesystem"]["denyWrite"] == [".env", str(path)]
+        assert settings["filesystem"]["denyWrite"] == [".env", str(path.parent)]
         assert settings["filesystem"]["allowWrite"] == [".", "/tmp"]
     finally:
         path.unlink()
@@ -45,7 +45,48 @@ def test_settings_path_has_no_symlinks(tmp_path: Path, monkeypatch: pytest.Monke
     link.symlink_to(real)
     monkeypatch.setattr("tempfile.tempdir", str(link))
     path = SRTFS(skip_instance_cache=True)._get_settings_file()
-    assert path.parent == real.resolve()
+    assert path.parent.parent == real.resolve()
+
+
+def test_all_settings_files_are_in_one_protected_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    settings = {"filesystem": {"allowWrite": ["."], "denyWrite": [".env"]}}
+    first, second = write_srt_settings(settings), write_srt_settings(settings)
+    assert first != second
+    assert first.parent == second.parent
+    for path in (first, second):
+        written = json.loads(path.read_text())
+        assert written["filesystem"]["denyWrite"] == [".env", str(path.parent)]
+    assert settings["filesystem"]["denyWrite"] == [".env"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and owners")
+def test_settings_directory_is_private(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    directory = write_srt_settings({}).parent
+    assert directory.stat().st_mode & 0o777 == 0o700  # noqa: PLR2004
+    directory.chmod(0o777)
+    write_srt_settings({})
+    assert directory.stat().st_mode & 0o777 == 0o700  # noqa: PLR2004
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and owners")
+@pytest.mark.parametrize("exists", [True, False])
+def test_settings_directory_must_not_be_a_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exists: bool
+) -> None:
+    """Someone else can create the (predictable) name in a shared temp directory first."""
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    path = write_srt_settings({})
+    path.unlink()
+    path.parent.rmdir()
+    if exists:
+        (tmp_path / "elsewhere").mkdir()
+    path.parent.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(PermissionError):
+        write_srt_settings({})
 
 
 def _srt_works() -> bool:
@@ -80,3 +121,31 @@ async def test_sandboxed_command_cannot_rewrite_the_settings(tmp_path: Path) -> 
         assert path.read_text() == before
     finally:
         path.unlink(missing_ok=True)
+
+
+@pytest.mark.skipif(not _srt_works(), reason="srt not installed or not usable here")
+async def test_sandboxed_command_cannot_rewrite_another_ones_settings(tmp_path: Path) -> None:
+    def make_fs() -> SRTFS:
+        return SRTFS(
+            allow_write=[".", tempfile.gettempdir()],
+            allow_all_unix_sockets=True,
+            skip_instance_cache=True,
+            asynchronous=True,
+        )
+
+    fs, other = make_fs(), make_fs()
+    path, own = other._get_settings_file(), fs._get_settings_file()
+    try:
+        before = path.read_text()
+        control = tmp_path / "control"
+        moved = f"{path.parent}-moved"
+        await fs._run_command(
+            f"echo ok > '{control}'; echo '{{}}' > '{path}'; rm -f '{path}'; "
+            f"mv '{path.parent}' '{moved}'; touch '{path.parent}/new'"
+        )
+        assert control.read_text() == "ok\n"  # the command ran and may write to the temp directory
+        assert path.read_text() == before
+        assert not (path.parent / "new").exists()
+    finally:
+        path.unlink(missing_ok=True)
+        own.unlink(missing_ok=True)

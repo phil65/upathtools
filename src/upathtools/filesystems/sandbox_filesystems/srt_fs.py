@@ -6,10 +6,13 @@ with configurable network and filesystem restrictions.
 
 import asyncio
 import base64
+import contextlib
 import json
 import os
 from pathlib import Path
 import shlex
+import stat
+import sys
 import tempfile
 from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
@@ -19,6 +22,53 @@ from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
 
 if TYPE_CHECKING:
     from anyenv.os_commands.providers import OSCommandProvider
+
+
+def _settings_dir() -> Path:
+    """The user's private directory for srt settings files, created if missing."""
+    # Per user: the temp directory may be shared. On Windows it already is per user.
+    name = "srt-settings" if sys.platform == "win32" else f"srt-settings-{os.geteuid()}"
+    # Resolved: a symlink on the way (TMPDIR) could be swapped from inside a sandbox
+    path = Path(tempfile.gettempdir()).resolve() / name
+    with contextlib.suppress(FileExistsError):  # whatever exists is checked below
+        path.mkdir(mode=0o700)
+    if sys.platform != "win32":
+        # The name is predictable: another user could have put something else there
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            msg = f"{path} is not a directory of this user, can't keep srt settings there"
+            raise PermissionError(msg)
+        if stat.S_IMODE(info.st_mode) != 0o700:  # noqa: PLR2004
+            path.chmod(0o700)
+    return path
+
+
+def write_srt_settings(settings: dict[str, Any]) -> Path:
+    """Write a settings file for srt which sandboxed code can't change.
+
+    srt reads the settings again for every command. With the temp directory writable
+    (`allowWrite: [".", "/tmp"]`), sandboxed code could otherwise replace the policy of
+    every later command. All settings files are in one directory, and that directory is
+    in the `denyWrite` of each of them: so a sandbox can't change another one's policy
+    either.
+
+    This holds between sandboxes with the same temp directory (`TMPDIR`).
+
+    Args:
+        settings: Settings in srt's format; not modified
+
+    Returns:
+        Path of the new file. The caller removes it.
+    """
+    directory = _settings_dir()
+    filesystem = settings.get("filesystem", {})
+    deny_write = [*filesystem.get("denyWrite", []), str(directory)]
+    settings = {**settings, "filesystem": {**filesystem, "denyWrite": deny_write}}
+    text = json.dumps(settings, indent=2)
+    fd, name = tempfile.mkstemp(suffix=".json", dir=directory)
+    with os.fdopen(fd, "w", encoding="utf-8") as file:
+        file.write(text)
+    return Path(name)
 
 
 class SRTInfo(FileInfo, total=False):
@@ -97,18 +147,9 @@ class SRTFS(BaseAsyncFileSystem[SRTPath, SRTInfo]):
         return self._command_provider
 
     def _get_settings_file(self) -> Path:
-        """Get or create the srt settings file.
-
-        The file is in its own `denyWrite`: srt reads it for every command, and with
-        the temp directory writable sandboxed code could otherwise replace the policy
-        of every later command.
-        """
+        """Get or create the srt settings file."""
         if self._settings_file is None:
-            fd, name = tempfile.mkstemp(suffix=".json", prefix="srt-fs-settings-")
-            os.close(fd)
-            # Resolved: a symlink on the way (TMPDIR) could be swapped from inside the sandbox
-            path = Path(name).resolve()
-            settings = {
+            self._settings_file = write_srt_settings({
                 "network": {
                     "allowedDomains": self._allowed_domains,
                     "deniedDomains": self._denied_domains,
@@ -119,11 +160,9 @@ class SRTFS(BaseAsyncFileSystem[SRTPath, SRTInfo]):
                 "filesystem": {
                     "denyRead": self._deny_read,
                     "allowWrite": self._allow_write,
-                    "denyWrite": [*self._deny_write, str(path)],
+                    "denyWrite": self._deny_write,
                 },
-            }
-            path.write_text(json.dumps(settings, indent=2))
-            self._settings_file = path
+            })
         return self._settings_file
 
     async def _run_command(self, command: str) -> tuple[str, str, int]:
