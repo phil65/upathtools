@@ -36,6 +36,18 @@ def test_settings_file_does_not_leak_a_descriptor() -> None:
         path.unlink()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_settings_path_has_no_symlinks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sandboxed code could swap a symlink in the path and so replace the policy."""
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    monkeypatch.setattr("tempfile.tempdir", str(link))
+    path = SRTFS(skip_instance_cache=True)._get_settings_file()
+    assert path.parent == real.resolve()
+
+
 def _srt_works() -> bool:
     if not shutil.which("srt"):
         return False
@@ -64,7 +76,7 @@ async def test_sandboxed_command_cannot_rewrite_the_settings(tmp_path: Path) -> 
         before = path.read_text()
         await fs._pipe_file(str(tmp_path / "control"), b"ok")
         assert await fs._cat_file(str(tmp_path / "control")) == b"ok"
-        await fs._run_command(f"echo '{{}}' > {path}; rm -f {path}")
+        await fs._run_command(f"echo '{{}}' > '{path}'; rm -f '{path}'")
         assert path.read_text() == before
     finally:
         path.unlink(missing_ok=True)

@@ -104,8 +104,10 @@ class SRTFS(BaseAsyncFileSystem[SRTPath, SRTInfo]):
         of every later command.
         """
         if self._settings_file is None:
-            fd, path = tempfile.mkstemp(suffix=".json", prefix="srt-fs-settings-")
+            fd, name = tempfile.mkstemp(suffix=".json", prefix="srt-fs-settings-")
             os.close(fd)
+            # Resolved: a symlink on the way (TMPDIR) could be swapped from inside the sandbox
+            path = Path(name).resolve()
             settings = {
                 "network": {
                     "allowedDomains": self._allowed_domains,
@@ -117,11 +119,11 @@ class SRTFS(BaseAsyncFileSystem[SRTPath, SRTInfo]):
                 "filesystem": {
                     "denyRead": self._deny_read,
                     "allowWrite": self._allow_write,
-                    "denyWrite": [*self._deny_write, path],
+                    "denyWrite": [*self._deny_write, str(path)],
                 },
             }
-            self._settings_file = Path(path)
-            self._settings_file.write_text(json.dumps(settings, indent=2))
+            path.write_text(json.dumps(settings, indent=2))
+            self._settings_file = path
         return self._settings_file
 
     async def _run_command(self, command: str) -> tuple[str, str, int]:
