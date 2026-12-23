@@ -13,6 +13,12 @@ repos:
     rev: v6.0.0
     hooks:
       - id: check-added-large-files
+      # Codex reads 32 KiB of AGENTS.md in total and cuts off the rest without an error.
+      - id: check-added-large-files
+        alias: agents-md-size
+        name: AGENTS.md is at most 32 KiB
+        files: (^|/)AGENTS\.md$
+        args: [--maxkb=32, --enforce-all]
       - id: check-case-conflict
       - id: check-merge-conflict
       - id: check-toml

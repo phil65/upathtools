@@ -208,9 +208,9 @@ docs = [
   "zensical>=0.0.11",
 ]
 lint = [
-  # Only add below (Copier)
   "ruff",
   "ty",
+  # Only add below (Copier)
   "types-Authlib",
   "types-PyYAML",
   "types-Pygments",

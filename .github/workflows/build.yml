@@ -36,7 +36,7 @@ jobs:
       - name: Install dependencies (uv sync)
         run: uv sync --all-extras --no-group docs
 
-      # ruff / ty come from the pinned `lint` group, same versions as pre-commit.
+      # ruff / ty come from the `lint` group (unpinned: the newest versions).
       - name: Check for code issues (ruff check)
         run: uv run --no-group docs ruff check .
 
@@ -50,30 +50,39 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     # The newest entry is a CPython pre-release: test it early, but don't let it block the build.
-    # When a new CPython ships: bump this version and the matrix range end (stable versions must pass).
+    # When a new CPython ships: bump this version, the matrix range end and `linux_only`
+    # (stable versions must pass).
     # A free-threaded build (`t` suffix, no GIL) is allowed to fail too: C extensions may lag.
     continue-on-error: ${{ matrix.python_version == '3.16' || endsWith(matrix.python_version, 't') }}
     strategy:
       fail-fast: false
       matrix:
-        python_version: ["3.14", "3.15", "3.16"]
+        python_version: ["3.14", "3.15", "3.16", "3.14t"]
         os: ["ubuntu-latest", "macos-latest", "windows-latest"]
-        # Branch pushes: Linux on every stable version, Windows on the oldest; macOS, the
-        # other Windows versions and the pre-release in the full matrix. "none" matches
-        # nothing: the full matrix excludes nothing.
         exclude:
+          # The pre-release and the free-threaded build (PEP 703: races the GIL used to hide) on Linux
+          # only: without wheels the other platforms compile for minutes, then fail anyway.
+          - os: macos-latest
+            python_version: "3.16"
+          - os: windows-latest
+            python_version: "3.16"
+          - os: macos-latest
+            python_version: "3.14t"
+          - os: windows-latest
+            python_version: "3.14t"
+          # Branch pushes: Linux on every stable version, Windows on the oldest; macOS, the
+          # other Windows versions, the free-threaded build and the pre-release in the full matrix.
+          # "none" matches nothing: the full matrix excludes nothing more.
           - os: ${{ (startsWith(github.ref, 'refs/tags/') || github.event_name != 'push') && 'none' || 'macos-latest' }}
           - os: ${{ (startsWith(github.ref, 'refs/tags/') || github.event_name != 'push') && 'none' || 'windows-latest' }}
             python_version: "3.15"
           - python_version: ${{ (startsWith(github.ref, 'refs/tags/') || github.event_name != 'push') && 'none' || '3.16' }}
+          - python_version: ${{ (startsWith(github.ref, 'refs/tags/') || github.event_name != 'push') && 'none' || '3.14t' }}
         include:
           # Coverage in one job only: it slows the tests down
           - python_version: "3.14"
             os: ubuntu-latest
             coverage: true
-          # Free-threaded CPython (PEP 703): races the GIL used to hide
-          - python_version: "3.14t"
-            os: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
