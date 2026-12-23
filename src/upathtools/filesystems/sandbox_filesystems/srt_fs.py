@@ -7,6 +7,7 @@ with configurable network and filesystem restrictions.
 import asyncio
 import base64
 import json
+import os
 from pathlib import Path
 import shlex
 import tempfile
@@ -96,8 +97,17 @@ class SRTFS(BaseAsyncFileSystem[SRTPath, SRTInfo]):
         return self._command_provider
 
     def _get_settings_file(self) -> Path:
-        """Get or create the srt settings file."""
+        """Get or create the srt settings file.
+
+        The file is in its own `denyWrite`: srt reads it for every command, and with
+        the temp directory writable sandboxed code could otherwise replace the policy
+        of every later command.
+        """
         if self._settings_file is None:
+            fd, name = tempfile.mkstemp(suffix=".json", prefix="srt-fs-settings-")
+            os.close(fd)
+            # Resolved: a symlink on the way (TMPDIR) could be swapped from inside the sandbox
+            path = Path(name).resolve()
             settings = {
                 "network": {
                     "allowedDomains": self._allowed_domains,
@@ -109,18 +119,18 @@ class SRTFS(BaseAsyncFileSystem[SRTPath, SRTInfo]):
                 "filesystem": {
                     "denyRead": self._deny_read,
                     "allowWrite": self._allow_write,
-                    "denyWrite": self._deny_write,
+                    "denyWrite": [*self._deny_write, str(path)],
                 },
             }
-            _fd, path = tempfile.mkstemp(suffix=".json", prefix="srt-fs-settings-")
-            self._settings_file = Path(path)
-            self._settings_file.write_text(json.dumps(settings, indent=2))
+            path.write_text(json.dumps(settings, indent=2))
+            self._settings_file = path
         return self._settings_file
 
     async def _run_command(self, command: str) -> tuple[str, str, int]:
         """Run a command in the sandbox and return (stdout, stderr, exit_code)."""
         settings_file = self._get_settings_file()
-        wrapped = shlex.join(["srt", "--settings", str(settings_file), command])
+        # `-c`: srt takes a positional argument as a program name, not as a shell line
+        wrapped = shlex.join(["srt", "--settings", str(settings_file), "-c", command])
         proc = await asyncio.create_subprocess_shell(
             wrapped,
             stdout=asyncio.subprocess.PIPE,
