@@ -203,6 +203,8 @@ class UnionFileSystem(BaseAsyncFileSystem[UnionPath, UnionInfo]):
         """Write file contents."""
         logger.debug("Writing to path: %s", path)
         fs, inner_path = self._get_fs_and_path(path)
+        if mode != "overwrite":  # the default is left out: some filesystems don't take `mode`
+            kwargs["mode"] = mode
         await fs._pipe_file(inner_path, value, **kwargs)
 
     async def _info(self, path: str, **kwargs: Any) -> UnionInfo:

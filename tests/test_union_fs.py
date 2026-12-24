@@ -140,6 +140,15 @@ async def test_file_operations(union_fs: UnionFileSystem):
         await union_fs._cat_file("memory/test2.txt")
 
 
+async def test_exclusive_create(union_fs: UnionFileSystem):
+    """mode='create' only writes files that do not exist yet."""
+    with pytest.raises(FileExistsError):
+        await union_fs._pipe_file("memory/test.txt", b"new", mode="create")
+    assert await union_fs._cat_file("memory/test.txt") == b"memory content"
+    await union_fs._pipe_file("memory/created.txt", b"new", mode="create")
+    assert await union_fs._cat_file("memory/created.txt") == b"new"
+
+
 async def test_exists_operations(union_fs: UnionFileSystem):
     """Test exists, isdir, and isfile operations."""
     # Test existing file
