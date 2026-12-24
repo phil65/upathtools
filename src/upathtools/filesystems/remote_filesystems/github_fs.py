@@ -308,11 +308,15 @@ class GithubFileSystem(BaseAsyncFileSystem[GithubPath, GithubInfo]):
             return results
         return sorted([f["name"] for f in results])
 
-    async def _cat_file(self, path: str, **kwargs: Any) -> bytes:
+    async def _cat_file(
+        self, path: str, start: int | None = None, end: int | None = None, **kwargs: Any
+    ) -> bytes:
         """Read file contents.
 
         Args:
             path: Path to file
+            start: First byte to return (negative: counted from the end of the file)
+            end: Byte to stop before (negative: counted from the end of the file)
             **kwargs: Additional arguments (sha can override default)
 
         Returns:
@@ -336,7 +340,7 @@ class GithubFileSystem(BaseAsyncFileSystem[GithubPath, GithubInfo]):
 
             # Check if it's a git-lfs pointer
             if not content.startswith(b"version https://git-lfs.github.com/"):
-                return content
+                return content[start:end]
 
         # Download from download_url for large files or git-lfs
         download_url = content_json.get("download_url")
@@ -346,7 +350,7 @@ class GithubFileSystem(BaseAsyncFileSystem[GithubPath, GithubInfo]):
 
         r = await session.get(download_url)
         r.raise_for_status()
-        return r.content
+        return r.content[start:end]
 
     async def _pipe_file(self, path: str, value: bytes, **kwargs: Any) -> None:
         """Write file contents (not implemented for GitHub).
