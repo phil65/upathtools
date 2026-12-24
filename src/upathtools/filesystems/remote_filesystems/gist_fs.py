@@ -82,7 +82,8 @@ class GistFileSystem(BaseAsyncFileSystem[GistPath, GistInfo]):
 
         Args:
             gist_id: Specific gist ID to access
-            username: GitHub username for listing all gists
+            username: GitHub username for listing all public gists of that user
+                (without it, a token lists its owner's gists, secret ones included)
             token: GitHub personal access token for authentication
             sha: Specific revision of a gist
             timeout: Connection timeout in seconds
@@ -221,7 +222,7 @@ class GistFileSystem(BaseAsyncFileSystem[GistPath, GistInfo]):
         session = await self.set_session()
 
         params = {"page": page, "per_page": per_page}
-        if self.username and not self.token:
+        if self.username:
             url = self.user_gists_url.format(username=self.username)
         else:
             url = self.auth_gists_url
@@ -373,6 +374,8 @@ class GistFileSystem(BaseAsyncFileSystem[GistPath, GistInfo]):
                 if not results:
                     msg = f"File not found: {path}"
                     raise FileNotFoundError(msg)
+            # Paths include the gist ID here; copies, as the file list is cached
+            results = [GistInfo(**{**f, "name": f"{gist_id}/{f['name']}"}) for f in results]
 
         if detail:
             return results
@@ -542,7 +545,8 @@ class GistFileSystem(BaseAsyncFileSystem[GistPath, GistInfo]):
 
         Args:
             path: Path to file or gist
-            recursive: If True and path points to a gist, delete the entire gist
+            recursive: If True and path points to a gist (in single gist mode: the
+                empty path), delete the entire gist
             **kwargs: Additional keyword arguments
 
         Raises:
@@ -554,8 +558,8 @@ class GistFileSystem(BaseAsyncFileSystem[GistPath, GistInfo]):
 
         path = self._strip_protocol(path)
         # Determine if we're deleting a file or an entire gist
-        if "/" in path or (self.gist_id and not path):
-            # Path contains a filename or we're in single gist mode - delete file
+        if "/" in path or (self.gist_id and path):
+            # Path contains a filename, or is one in single gist mode - delete file
             return await self._rm_file(path, **kwargs)
 
         # We're dealing with a gist ID directly
@@ -647,18 +651,7 @@ class GistFileSystem(BaseAsyncFileSystem[GistPath, GistInfo]):
                         except FileNotFoundError:
                             msg = f"Gist not found: {parts[0]}"
                             raise FileNotFoundError(msg)  # noqa: B904
-                    file_info = matches[0]
-                    return GistInfo(
-                        name=file_info.get("name", parts[0]),
-                        type="file",
-                        size=file_info.get("size", 0),
-                        description=file_info.get("description"),
-                        filename=file_info.get("filename"),
-                        raw_url=file_info.get("raw_url"),
-                        language=file_info.get("language"),
-                        content=file_info.get("content"),
-                        truncated=file_info.get("truncated", False),
-                    )
+                    return matches[0].copy()
                 except FileNotFoundError:
                     msg = f"Gist not found: {parts[0]}"
                     raise FileNotFoundError(msg)  # noqa: B904
@@ -675,7 +668,7 @@ class GistFileSystem(BaseAsyncFileSystem[GistPath, GistInfo]):
                     raise FileNotFoundError(msg)  # noqa: TRY301
                 file_info = matches[0]
                 return GistInfo(
-                    name=file_info.get("name", file_name),
+                    name=file_name if self.gist_id else f"{gist_id}/{file_name}",
                     type="file",
                     size=file_info.get("size", 0),
                     description=file_info.get("description"),
