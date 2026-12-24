@@ -1,6 +1,10 @@
 """Base UPath class (with async methods)."""
 
 import asyncio
+import contextlib
+import errno
+from pathlib import Path
+import posixpath
 from typing import TYPE_CHECKING, Any, Self, overload
 
 from upath import UPath
@@ -16,7 +20,31 @@ if TYPE_CHECKING:
     from fsspec.asyn import AsyncFileSystem
     from upath.types import JoinablePathLike
 
+    from upathtools.async_upath import AsyncUPath
     from upathtools.filetree import SortCriteria, TreeOptions
+
+
+_LOCAL_PROTOCOLS = ("", "file", "local", "asynclocal")
+
+
+async def ensure_different_files(
+    source: BaseUPath[Any] | AsyncUPath, target: BaseUPath[Any] | AsyncUPath
+) -> None:
+    """Raise OSError(EINVAL) if both paths are the same file, like `UPath.move`.
+
+    A move is a copy and a delete: with a single file, the delete would remove the copy.
+    """
+    fs = await source.afs()
+    same = fs is await target.afs() and (
+        posixpath.normpath(source.path) == posixpath.normpath(target.path)
+    )
+    if source.protocol in _LOCAL_PROTOCOLS and target.protocol in _LOCAL_PROTOCOLS:
+        # also covers links and case-insensitive file systems
+        with contextlib.suppress(OSError):  # one of them does not exist
+            same = await asyncio.to_thread(Path(source.path).samefile, target.path)
+    if same:
+        msg = "Source and target are the same file"
+        raise OSError(errno.EINVAL, msg, str(source), None, str(target))
 
 
 class BaseUPath[TInfoDict = dict[str, Any]](UPath):
@@ -157,10 +185,18 @@ class BaseUPath[TInfoDict = dict[str, Any]](UPath):
     async def atouch(self, exist_ok: bool = True) -> None:
         """Asynchronously create empty file or update timestamp."""
         fs = await self.afs()
-        if hasattr(fs, "_touch"):
-            await fs._touch(self.path, exist_ok=exist_ok)  # type: ignore
-        else:
+        if not hasattr(fs, "_touch"):
             await asyncio.to_thread(self.touch, exist_ok=exist_ok)
+            return
+        exists = await fs._exists(self.path)
+        if exists and not exist_ok:
+            raise FileExistsError(str(self))
+        try:
+            # Like UPath.touch: never truncate an existing file.
+            await fs._touch(self.path, truncate=not exists)  # type: ignore
+        except NotImplementedError, ValueError:
+            if not exists:
+                raise
 
     async def aunlink(self, missing_ok: bool = False) -> None:
         """Asynchronously remove file."""
@@ -264,9 +300,11 @@ class BaseUPath[TInfoDict = dict[str, Any]](UPath):
 
     async def amove(self, target: JoinablePathLike) -> BaseUPath:
         """Asynchronously move file to target location."""
-        target_path = await self.acopy(target)
+        target_path = type(self)(target) if not isinstance(target, BaseUPath) else target
+        await ensure_different_files(self, target_path)
+        moved = await self.acopy(target_path)
         await self.aunlink()
-        return target_path
+        return moved
 
     def get_tree(
         self,
