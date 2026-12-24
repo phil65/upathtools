@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal, overload
 
 from fsspec import filesystem
 from fsspec.asyn import AsyncFileSystem
+from fsspec.callbacks import DEFAULT_CALLBACK
 from fsspec.implementations.dirfs import DirFileSystem
 from fsspec.implementations.local import LocalFileSystem
 from upath.registry import get_upath_class
@@ -417,8 +418,8 @@ class WrapperFileSystem(AsyncFileSystem):
         if mount_type == "fs":
             assert isinstance(mount, FilesystemMount)
             info = await mount.fs._info(relative, **kwargs)
-            # Rewrite the name to use our mount path
-            info["name"] = _normalize_mount_path(path)
+            # Rewrite the name to use our mount path, in a copy: the dict may be cached
+            info = {**info, "name": _normalize_mount_path(path)}
             return await self._apply_info_callback(info)
 
         info = await self.fs._info(path, **kwargs)
@@ -457,9 +458,12 @@ class WrapperFileSystem(AsyncFileSystem):
         virtual = self._get_virtual_entries_for_path(path, detail=detail)
         if detail:
             infos: list[dict[str, Any]] = list(raw)
-            if prefix is not None:  # rewrite paths to use our mount namespace
-                for item in infos:
-                    item["name"] = f"{prefix}/{item['name'].lstrip('/')}".rstrip("/")
+            if prefix is not None:
+                # rewrite paths to use our mount namespace, in copies: the dicts may be cached
+                infos = [
+                    {**item, "name": f"{prefix}/{item['name'].lstrip('/')}".rstrip("/")}
+                    for item in infos
+                ]
             existing = {item["name"] for item in infos}
             infos.extend(v for v in virtual if isinstance(v, dict) and v["name"] not in existing)
             if self._ls_info_callback is not None or self._info_callback is not None:
@@ -626,7 +630,7 @@ class WrapperFileSystem(AsyncFileSystem):
         self,
         lpath: str,
         rpath: str,
-        callback: Any = None,
+        callback: Any = DEFAULT_CALLBACK,
         overwrite: bool = True,
         **kwargs: Any,
     ) -> None:
@@ -637,7 +641,7 @@ class WrapperFileSystem(AsyncFileSystem):
         self,
         rpath: str,
         lpath: str,
-        callback: Any = None,
+        callback: Any = DEFAULT_CALLBACK,
         overwrite: bool = True,
         **kwargs: Any,
     ) -> None:
