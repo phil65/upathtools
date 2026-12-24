@@ -1,10 +1,8 @@
 """Filesystem implementation for Appwrite Storage service."""
 
-import contextlib
 import io
 import logging
 import os
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from fsspec.utils import tokenize
@@ -15,9 +13,15 @@ from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
 
 if TYPE_CHECKING:
     from appwrite.client import Client
+    from appwrite.models.file import File
     from appwrite.services.storage import Storage
 
 logger = logging.getLogger(__name__)
+
+
+def _file_path(file: File) -> str:
+    """Path of a file in its bucket: folder and name (just the name without folder support)."""
+    return file.key or file.name
 
 
 class AppwriteInfo(FileInfo, total=False):
@@ -240,13 +244,17 @@ class AppwriteFileSystem(BaseAsyncFileSystem[AppwritePath, AppwriteInfo]):
             files = response.files
             # Apply prefix filtering to simulate directories
             if prefix:
-                files = [f for f in files if f.name.startswith(prefix) or f.name == file_path]
+                files = [
+                    f
+                    for f in files
+                    if _file_path(f).startswith(prefix) or _file_path(f) == file_path
+                ]
 
             # Extract virtual directories from paths
             result: list[Any] = []
             virtual_dirs = set()
             for file in files:
-                name = file.name
+                name = _file_path(file)
                 if prefix and name.startswith(prefix):
                     # Get relative path
                     rel_name = name[len(prefix) :]
@@ -332,7 +340,7 @@ class AppwriteFileSystem(BaseAsyncFileSystem[AppwritePath, AppwriteInfo]):
                         if detail:
                             return [
                                 AppwriteInfo(
-                                    name=file_info.name,
+                                    name=_file_path(file_info),
                                     type="file",
                                     size=int(file_info.sizeoriginal),
                                     file_id=file_info.id,
@@ -341,7 +349,7 @@ class AppwriteFileSystem(BaseAsyncFileSystem[AppwritePath, AppwriteInfo]):
                                     mime_type=file_info.mimetype,
                                 )
                             ]
-                        return [file_info.name]
+                        return [_file_path(file_info)]
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -356,7 +364,7 @@ class AppwriteFileSystem(BaseAsyncFileSystem[AppwritePath, AppwriteInfo]):
 
         Args:
             bucket_id: Bucket ID
-            file_name: File name to find
+            file_name: File name to find, with its folder
 
         Returns:
             File ID if found, None otherwise
@@ -366,7 +374,7 @@ class AppwriteFileSystem(BaseAsyncFileSystem[AppwritePath, AppwriteInfo]):
             files = response.files
 
             for file in files:
-                if file.name == file_name:
+                if _file_path(file) == file_name:
                     return file.id
         except Exception as e:  # noqa: BLE001
             logger.warning("Failed to get file ID: %s", str(e))
@@ -442,7 +450,7 @@ class AppwriteFileSystem(BaseAsyncFileSystem[AppwritePath, AppwriteInfo]):
         try:
             file_info = self.storage.get_file(bucket_id, file_id)
             return AppwriteInfo(
-                name=file_info.name,
+                name=_file_path(file_info),
                 type="file",
                 size=int(file_info.sizeoriginal),
                 file_id=file_info.id,
@@ -519,6 +527,7 @@ class AppwriteFileSystem(BaseAsyncFileSystem[AppwritePath, AppwriteInfo]):
         Raises:
             IOError: If writing fails
         """
+        from appwrite.exception import AppwriteException
         from appwrite.id import ID
         from appwrite.input_file import InputFile
 
@@ -531,39 +540,27 @@ class AppwriteFileSystem(BaseAsyncFileSystem[AppwritePath, AppwriteInfo]):
         # Check if the file already exists
         file_id = self._get_file_id_by_name(bucket_id, file_path)
 
-        # Prepare permissions
-        permissions = kwargs.get("permissions")
-
-        temp_path = Path(f"/tmp/appwrite_upload_{tokenize(path, value)}")
-        temp_path.parent.mkdir(exist_ok=True)
-
-        with temp_path.open("wb") as f:
-            f.write(value)
-
+        folder, _, name = file_path.rpartition("/")
         try:
-            if file_id:
-                # Delete existing file and create new one
-                try:
-                    self.storage.delete_file(bucket_id, file_id)
-                except Exception as e:  # noqa: BLE001
-                    logger.warning("Error deleting existing file: %s", str(e))
-
-            # Create new file
-            input_file = InputFile.from_path(temp_path)
             self.storage.create_file(
                 bucket_id=bucket_id,
                 file_id=ID.unique(),
-                file=input_file,
-                permissions=permissions or [],
+                file=InputFile.from_bytes(value, filename=name),
+                permissions=kwargs.get("permissions") or [],
+                folder=folder or None,
             )
-
         except Exception as e:
             msg = f"Failed to write to {path}: {e!s}"
             raise OSError(msg) from e
-        finally:
-            # Clean up temp file
-            with contextlib.suppress(Exception):
-                temp_path.unlink()
+
+        if file_id:
+            # Only now: a rejected upload must not cost the existing file
+            try:
+                self.storage.delete_file(bucket_id, file_id)
+            except AppwriteException as e:
+                if e.code != 404:  # noqa: PLR2004
+                    msg = f"Wrote {path}, but failed to delete its previous version: {e!s}"
+                    raise OSError(msg) from e
 
     pipe_file = sync_wrapper(_pipe_file)
 
@@ -729,14 +726,14 @@ class AppwriteFileSystem(BaseAsyncFileSystem[AppwritePath, AppwriteInfo]):
 
             # Check if any file starts with the prefix
             for file in files:
-                if file.name.startswith(prefix):
+                if _file_path(file).startswith(prefix):
                     return True
 
             # Special case: empty directories
             if file_path.endswith("/"):
                 # Check if an exact match exists
                 for file in files:
-                    if file.name == file_path.rstrip("/"):
+                    if _file_path(file) == file_path.rstrip("/"):
                         return True
         except Exception:  # noqa: BLE001
             return False
