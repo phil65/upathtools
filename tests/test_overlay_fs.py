@@ -50,6 +50,23 @@ async def test_writes_and_removals_touch_only_the_upper_layer(layers) -> None:
     assert lower.cat_file("/d/shared.txt") == b"lower"
 
 
+@pytest.mark.parametrize("path", ["/d/shared.txt", "/d/lower_only.txt"])
+async def test_exclusive_create_keeps_files_of_every_layer(layers, path) -> None:
+    fs = OverlayFileSystem(layers)
+    before = await fs._cat_file(path)
+    with pytest.raises(FileExistsError):
+        await fs._pipe_file(path, b"new", mode="create")
+    assert await fs._cat_file(path) == before
+
+
+async def test_exclusive_create_writes_new_files(layers) -> None:
+    upper, lower = layers
+    fs = OverlayFileSystem([upper, lower])
+    await fs._pipe_file("/d/new.txt", b"new", mode="create")
+    assert upper.cat("/d/new.txt") == b"new"
+    assert not lower.exists("/d/new.txt")
+
+
 async def test_exists_isdir_isfile_mkdir(layers) -> None:
     upper, lower = layers
     fs = OverlayFileSystem([upper, lower])

@@ -168,7 +168,14 @@ class OverlayFileSystem(BaseAsyncFileSystem[OverlayPath, OverlayInfo]):
         mode: CreationMode = "overwrite",
         **kwargs: Any,
     ) -> None:
-        """Write file contents to the upper layer."""
+        """Write file contents to the upper layer.
+
+        With `mode="create"`, a file in any layer raises FileExistsError.
+        """
+        if mode == "create" and await self._exists(path):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), path)
+        if mode != "overwrite":  # the default is left out: some filesystems don't take `mode`
+            kwargs["mode"] = mode
         await self.upper_fs._pipe_file(path, value, **kwargs)
 
     async def _info(self, path: str, **kwargs: Any) -> OverlayInfo:
