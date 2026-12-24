@@ -1,8 +1,10 @@
 """WrapperFileSystem: callbacks on find/glob details, mounts in find/glob and writes."""
 
 from typing import Any
+import zipfile
 
 import fsspec
+from fsspec.implementations.zip import ZipFileSystem
 import pytest
 
 from upathtools.filesystems.base import WrapperFileSystem
@@ -42,6 +44,29 @@ async def test_mounts_visible_to_glob_and_find(mem) -> None:
     assert await w._glob("/root/virt*") == ["/root/virtual.txt"]
     found = await w._find("/root")
     assert {"/root/virtual.txt", "/root/mnt/x.txt", "/root/a.txt"} <= set(found)
+
+
+async def test_mount_keeps_the_mounted_filesystems_cached_entries(mem, tmp_path) -> None:
+    with zipfile.ZipFile(tmp_path / "a.zip", "w") as file:
+        file.writestr("dir/a.txt", "x")
+    archive = ZipFileSystem(tmp_path / "a.zip", skip_instance_cache=True)
+    w = WrapperFileSystem(mem, skip_instance_cache=True)
+    w.mount("/data", fs=archive)
+    for _ in range(2):  # the archive returns the same dicts every time
+        assert [item["name"] for item in await w._ls("/data")] == ["/data/dir"]
+        assert (await w._info("/data/dir/a.txt"))["name"] == "/data/dir/a.txt"
+        assert await w._find("/data") == ["/data/dir/a.txt"]
+    assert archive.info("dir/a.txt")["name"] == "dir/a.txt"
+    assert [item["name"].rstrip("/") for item in archive.ls("")] == ["dir"]
+
+
+async def test_put_file_and_get_file_without_callback(mem, tmp_path) -> None:
+    w = WrapperFileSystem(mem, skip_instance_cache=True)
+    (tmp_path / "local.txt").write_bytes(b"local")
+    await w._put_file(str(tmp_path / "local.txt"), "/root/uploaded.txt")
+    assert mem.cat("/root/uploaded.txt") == b"local"
+    await w._get_file("/root/a.txt", str(tmp_path / "downloaded.txt"))
+    assert (tmp_path / "downloaded.txt").read_bytes() == b"a"
 
 
 async def test_writes_respect_mounts(mem) -> None:
