@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 from typing import Any, Literal, overload
+import unicodedata
 
 from fsspec.utils import infer_storage_options
 
@@ -41,6 +42,27 @@ logger = logging.getLogger(__name__)
 
 # Constants
 PREVIEW_LENGTH = 200
+TOKEN_ENV = "UPATHTOOLS_WIKI_TOKEN"
+# git runs this in a shell to get the password for the remote, `$1` is the operation
+CREDENTIAL_HELPER = (
+    f"""!f() {{ if test "$1" = get; then printf 'password=%s\\n' "${TOKEN_ENV}"; fi; }}; f"""
+)
+
+
+def _is_git_dir(name: str) -> bool:
+    """Whether a path component can name a `.git` directory on some filesystem.
+
+    Like git's own check, regardless of the platform: case and invisible characters
+    are ignored (macOS), so are trailing dots and spaces and the part after a colon
+    (Windows, where `git~1` is the short name).
+    """
+    visible = "".join(c for c in name if unicodedata.category(c) != "Cf")
+    return visible.split(":")[0].rstrip(". ").lower() in (".git", "git~1")
+
+
+def _is_page_path(path: pathlib.Path, root: pathlib.Path) -> bool:
+    """Whether path is root or below it, and not in a `.git` directory."""
+    return path.is_relative_to(root) and not any(map(_is_git_dir, path.relative_to(root).parts))
 
 
 class WikiPath(BaseUPath[WikiInfo]):
@@ -59,6 +81,10 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
     Reads (listings, page contents) pull from the remote at most once per
     `pull_interval` seconds; call `refresh()` to pull right away. Writes and deletes
     always pull first.
+
+    Paths are confined to the wiki's files: a path that leads out of the clone (also via
+    a symlink in the wiki) or into a `.git` directory raises `PermissionError`; listings
+    leave it out and `exists` / `isfile` / `isdir` return False.
     """
 
     protocol = "wiki"
@@ -96,8 +122,9 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
             raise ValueError(msg)
         self.wiki_url = f"https://github.com/{owner}/{repo}.wiki.git"
         if self.token:
-            # Insert token into URL for auth
-            self.auth_url = f"https://{self.token}@github.com/{owner}/{repo}.wiki.git"
+            # Only the user name: `_git_env` passes the token, the URL ends up in
+            # `.git/config`, process listings and error messages.
+            self.auth_url = f"https://x-access-token@github.com/{owner}/{repo}.wiki.git"
         else:
             self.auth_url = self.wiki_url
         self.temp_dir = tempfile.mkdtemp(prefix=f"wiki-{owner}-{repo}-")
@@ -118,11 +145,49 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
             await self._setup_git_repo()
             self._initialized = True
 
+    def _find_local(self, path: str | os.PathLike[str]) -> pathlib.Path | None:
+        """Map a wiki path (protocol stripped) to its place in the clone.
+
+        Every access to the clone's files has to go through this (or `_local_path`), after
+        the last `await` before the access: a pull can turn a page into a symlink.
+
+        Returns:
+            The path (a final symlink is not resolved), or None if it is not in the wiki
+        """
+        root = pathlib.Path(self.temp_dir)
+        local = pathlib.Path(os.path.normpath(root / path))
+        if "\0" in str(local) or not _is_page_path(local, root):
+            return None
+        # And again with symlinks resolved, in any component
+        return local if _is_page_path(local.resolve(), root.resolve()) else None
+
+    def _local_path(self, path: str) -> pathlib.Path:
+        """Like `_find_local`, but raise PermissionError for a path not in the wiki."""
+        local = self._find_local(path)
+        if local is None:
+            msg = f"Path is outside of the wiki: {path}"
+            raise PermissionError(msg)
+        return local
+
+    def _git_env(self) -> dict[str, str]:
+        """Environment for git commands: lets git ask for the token when it needs it."""
+        env = dict(os.environ)
+        if self.token:
+            count = int(env.get("GIT_CONFIG_COUNT") or 0)
+            # The empty value drops configured helpers, which would also store the token
+            for i, helper in enumerate(("", CREDENTIAL_HELPER), count):
+                env[f"GIT_CONFIG_KEY_{i}"] = "credential.https://github.com.helper"
+                env[f"GIT_CONFIG_VALUE_{i}"] = helper
+            env["GIT_CONFIG_COUNT"] = str(count + 2)
+            env[TOKEN_ENV] = self.token
+        return env
+
     async def _run_git(self, cmd: list[str], check: bool = True):
         """Run a git command directly without initialization check."""
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=self.temp_dir,
+            env=self._git_env(),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -266,14 +331,16 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
         """
         path = self._strip_protocol(path or "")
         await self._pull_if_stale()
-        target = pathlib.Path(self.temp_dir) / path
+        target = self._local_path(path)
         if not target.exists():
             if path:  # Only raise error if not root path
                 msg = f"Path not found: {path}"
                 raise FileNotFoundError(msg)
             files = []
         else:
-            files = [str(t) for t in target.iterdir()]
+            files = [
+                str(t) for t in target.iterdir() if self._find_local(pathlib.Path(path, t.name))
+            ]
 
         markdown_files = [f for f in files if f.endswith(".md")]
         if detail:
@@ -340,12 +407,11 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
             FileNotFoundError: If page doesn't exist
         """
         path = self._strip_protocol(path)
-        file_path = pathlib.Path(self.temp_dir) / path
-        if not file_path.exists():
+        if not self._local_path(path).exists():
             msg = f"Wiki page not found: {path}"
             raise FileNotFoundError(msg)
         await self._pull_if_stale()
-        with file_path.open("rb") as f:
+        with self._local_path(path).open("rb") as f:
             if start is not None or end is not None:
                 start = start or 0
                 f.seek(start)
@@ -372,16 +438,17 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
             raise ValueError(msg)
 
         path = self._strip_protocol(path)
-        file_path = pathlib.Path(self.temp_dir) / path
-        file_path.parent.mkdir(parents=True, exist_ok=True)
+        self._local_path(path)  # refuse before pulling
         await self._pull_latest_changes()
+        file_path = self._local_path(path)
+        file_path.parent.mkdir(parents=True, exist_ok=True)
         with file_path.open("wb") as f:
             f.write(value)
         file = pathlib.Path(path)
         page_title = file.stem.replace("-", " ")
         msg = kwargs.get("message", f"Update {page_title}")
         try:
-            await self.run_cmd(["git", "add", path])
+            await self.run_cmd(["git", "--literal-pathspecs", "add", "--", path])
             await self.run_cmd(["git", "commit", "-m", msg])
             await self.run_cmd(["git", "push", "origin", "HEAD:master"])
         except subprocess.CalledProcessError as e:
@@ -407,16 +474,16 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
             raise ValueError(msg)
 
         path = self._strip_protocol(path)
-        file_path = pathlib.Path(self.temp_dir) / path
-        if not file_path.exists():
+        if not self._local_path(path).exists():
             msg = f"Wiki page not found: {path}"
             raise FileNotFoundError(msg)
 
         await self._ensure_initialized()
         await self._pull_latest_changes()
         try:
-            file_path.unlink()  # Delete file
-            await self.run_cmd(["git", "rm", path])  # Stage the deletion
+            self._local_path(path).unlink()  # Delete file
+            # Stage the deletion
+            await self.run_cmd(["git", "--literal-pathspecs", "rm", "--", path])
             file = pathlib.Path(path)
             page_title = file.stem.replace("-", " ")
             msg = kwargs.get("message", f"Delete {page_title}")
@@ -449,7 +516,7 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
             info = f"{self.owner}/{self.repo}"
             return WikiInfo(name="", size=0, type="directory", wiki=info)
 
-        file_path = pathlib.Path(self.temp_dir) / path
+        file_path = self._local_path(path)
         if not file_path.exists():
             msg = f"Path not found: {path}"
             raise FileNotFoundError(msg)
@@ -501,8 +568,8 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
             True if the path exists, False otherwise
         """
         path = self._strip_protocol(path)
-        file_path = pathlib.Path(self.temp_dir) / path
-        return file_path.exists()
+        file_path = self._find_local(path)
+        return file_path is not None and file_path.exists()
 
     exists = sync_wrapper(_exists)
 
@@ -520,8 +587,8 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
         if not path:
             return True
 
-        file_path = pathlib.Path(self.temp_dir) / path
-        return file_path.is_dir()
+        file_path = self._find_local(path)
+        return file_path is not None and file_path.is_dir()
 
     isdir = sync_wrapper(_isdir)
 
@@ -539,8 +606,8 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
         if not path:
             return False
 
-        file_path = pathlib.Path(self.temp_dir) / path
-        return file_path.is_file()
+        file_path = self._find_local(path)
+        return file_path is not None and file_path.is_file()
 
     isfile = sync_wrapper(_isfile)
 
@@ -580,6 +647,7 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
                 msg = "GitHub token is required for write operations"
                 raise ValueError(msg)
 
+            self._local_path(self._strip_protocol(path))  # refuse now, not on close
             buffer = io.BytesIO()
             return BufferedWriter(buffer, self, path, **kwargs)
 

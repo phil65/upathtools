@@ -182,6 +182,9 @@ The wiki is a git clone in a temporary directory. Reads pull from GitHub at most
 `pull_interval` seconds (default 60; `0` pulls on every read), `await fs.refresh()` pulls right
 away. Writes and deletes always pull before they commit and push.
 
+Paths only reach the wiki's own files: one that leads out of the clone (`..`, or a symlink
+committed to the wiki) or into `.git` raises `PermissionError`.
+
 ### MCP, Notion, Linear, GitLab, Appwrite
 
 `MCPFileSystem` exposes the resources of an MCP server, `MCPToolsFileSystem` exposes its tools
