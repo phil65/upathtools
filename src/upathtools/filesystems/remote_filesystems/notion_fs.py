@@ -285,7 +285,9 @@ class NotionFileSystem(BaseAsyncFileSystem[NotionPath, NotionInfo]):
 
         return NotionFile(self, path, mode)
 
-    async def _cat_file(self, path: str, **kwargs: Any) -> bytes:
+    async def _cat_file(
+        self, path: str, start: int | None = None, end: int | None = None, **kwargs: Any
+    ) -> bytes:
         """Read file content."""
         path = self._strip_protocol(path)
         page_id = await self._get_page_id_from_path(path)
@@ -293,7 +295,8 @@ class NotionFileSystem(BaseAsyncFileSystem[NotionPath, NotionInfo]):
             msg = f"Page not found: {path}"
             raise FileNotFoundError(msg)
         content = await self._read_page_content(page_id)
-        return content if isinstance(content, bytes) else content.encode("utf-8")
+        data = content if isinstance(content, bytes) else content.encode("utf-8")
+        return data[start:end]
 
     async def _pipe_file(
         self,
