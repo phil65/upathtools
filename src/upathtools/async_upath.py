@@ -5,6 +5,7 @@ from typing import IO, TYPE_CHECKING, Any, Self
 
 from upath.extensions import ProxyUPath
 
+from upathtools.filesystems.base.baseupath import ensure_different_files
 from upathtools.filesystems.base.protocols import SupportsRmdir
 
 
@@ -236,9 +237,15 @@ class AsyncUPath(ProxyUPath):
 
     async def amove(self, target: JoinablePathLike) -> AsyncUPath:
         """Asynchronously move file to target location."""
-        target_path = await self.acopy(target)
+        target_path = (
+            self._from_upath(type(self.__wrapped__)(target))
+            if not isinstance(target, AsyncUPath)
+            else target
+        )
+        await ensure_different_files(self, target_path)
+        moved = await self.acopy(target_path)
         await self.aunlink()
-        return target_path
+        return moved
 
     def __repr__(self) -> str:
         return f"AsyncUPath({self.path!r}, protocol={self.protocol!r})"
