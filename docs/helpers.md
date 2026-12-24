@@ -50,7 +50,8 @@ async_p = to_upath("/path", as_async=True)  # AsyncUPath
 
 ### upath_to_fs()
 
-Get the filesystem of a path, rooted at that path (via `DirFileSystem`).
+Get the filesystem of a path, rooted at that path. Paths that lead above it with `..` raise
+`ValueError`; symlinks are followed.
 By default an async filesystem is returned:
 
 ```python

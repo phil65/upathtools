@@ -228,8 +228,9 @@ def upath_to_fs(
 ) -> fsspec.AbstractFileSystem:
     """Convert a UPath to its underlying filesystem, using the path as root.
 
-    Uses DirFileSystem to wrap the filesystem with the path as the root,
-    making the filesystem appear to be rooted at that specific directory.
+    Uses RootedFileSystem to wrap the filesystem with the path as the root,
+    making the filesystem appear to be rooted at that specific directory. Paths that
+    lead above it (`..`) raise ValueError.
 
     Args:
         path: UPath object to extract filesystem from
@@ -237,7 +238,7 @@ def upath_to_fs(
         storage_options: Additional storage options to pass to filesystem creation
 
     Returns:
-        The filesystem instance, wrapped with DirFileSystem if path has a directory,
+        The filesystem instance, wrapped with RootedFileSystem if path has a directory,
         and optionally wrapped for async operations
 
     Example:
@@ -254,7 +255,8 @@ def upath_to_fs(
     """
     from fsspec.asyn import AsyncFileSystem
     from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
-    from fsspec.implementations.dirfs import DirFileSystem
+
+    from upathtools.filesystems.base.rooted import RootedFileSystem
 
     if isinstance(path, UPath) and not storage_options:
         # The path's own filesystem keeps its storage options (zip fo=..., s3 keys)
@@ -264,9 +266,9 @@ def upath_to_fs(
     if asynchronous and not isinstance(fs, AsyncFileSystem):
         fs = AsyncFileSystemWrapper(fs, asynchronous=True)
     if parsed_path not in ("", "/", "."):
-        # DirFileSystem must match the sync/async mode of an async-capable inner fs
+        # RootedFileSystem must match the sync/async mode of an async-capable inner fs
         dir_async = fs.asynchronous if isinstance(fs, AsyncFileSystem) else asynchronous
-        fs = DirFileSystem(path=parsed_path, fs=fs, asynchronous=dir_async)
+        fs = RootedFileSystem(path=parsed_path, fs=fs, asynchronous=dir_async)
     if asynchronous and not isinstance(fs, AsyncFileSystem):
         fs = AsyncFileSystemWrapper(fs, asynchronous=True)
     return fs

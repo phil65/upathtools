@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any, Literal, overload
 from fsspec import filesystem
 from fsspec.asyn import AsyncFileSystem
 from fsspec.callbacks import DEFAULT_CALLBACK
-from fsspec.implementations.dirfs import DirFileSystem
 from fsspec.implementations.local import LocalFileSystem
 from upath.registry import get_upath_class
 
@@ -22,6 +21,7 @@ from upathtools.filesystems.base.protocols import (
     SupportsMv,
     SupportsRmdir,
 )
+from upathtools.filesystems.base.rooted import RootedFileSystem
 
 
 if TYPE_CHECKING:
@@ -285,7 +285,7 @@ class WrapperFileSystem(AsyncFileSystem):
             path: Virtual path where the mount appears
             content: Static content for a virtual file
             fs: Filesystem to mount at this path
-            root: Root path within the mounted filesystem (wraps in DirFileSystem)
+            root: Root path within the mounted filesystem (wraps in RootedFileSystem)
 
         Raises:
             ValueError: If neither or both content/fs are provided
@@ -311,10 +311,10 @@ class WrapperFileSystem(AsyncFileSystem):
         else:
             assert fs is not None
             if root is not None:
-                # DirFileSystem requires matching sync/async mode with inner fs
-                # Both wrapper and DirFileSystem need asynchronous=True
+                # RootedFileSystem requires matching sync/async mode with inner fs
+                # Both wrapper and RootedFileSystem need asynchronous=True
                 async_fs = to_async_fs(fs, asynchronous=True)
-                async_fs = DirFileSystem(path=root, fs=async_fs, asynchronous=True)
+                async_fs = RootedFileSystem(path=root, fs=async_fs, asynchronous=True)
             else:
                 async_fs = to_async_fs(fs)
             self._fs_mounts[normalized] = FilesystemMount(path=normalized, fs=async_fs)

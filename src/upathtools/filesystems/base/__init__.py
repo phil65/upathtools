@@ -20,6 +20,7 @@ from upathtools.filesystems.base.filefilesystem import (
     BaseAsyncFileFileSystem,
     ProbeResult,
 )
+from upathtools.filesystems.base.rooted import RootedFileSystem
 from upathtools.filesystems.base.wrapper import (
     ContentMount,
     FilesystemMount,
@@ -43,5 +44,6 @@ __all__ = [
     "FilesystemMount",
     "GrepMatch",
     "ProbeResult",
+    "RootedFileSystem",
     "WrapperFileSystem",
 ]

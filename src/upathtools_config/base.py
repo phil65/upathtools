@@ -35,7 +35,7 @@ class FileSystemConfig(BaseModel):
         title="Root Path",
         examples=["/data", "/app/uploads", "C:\\Documents"],
     )
-    """Root directory to restrict filesystem access to (wraps in DirFileSystem)."""
+    """Root directory to restrict filesystem access to (wraps in RootedFileSystem)."""
 
     cached: bool = Field(default=False, title="Enable Caching")
     """Whether to wrap in CachingFileSystem."""
@@ -67,15 +67,15 @@ class FileSystemConfig(BaseModel):
         return to_async_fs(fs) if ensure_async else fs
 
     def _root(self) -> str | None:
-        """The directory the filesystem is rooted at (DirFileSystem), if any."""
+        """The directory the filesystem is rooted at (RootedFileSystem), if any."""
         return self.root_path
 
     def _wrap(self, fs: AbstractFileSystem, root: str | None) -> AbstractFileSystem:
-        """Apply the root (DirFileSystem, can't escape it) and cache wrappers."""
-        from fsspec.implementations.dirfs import DirFileSystem
+        """Apply the root (RootedFileSystem, can't escape it) and cache wrappers."""
+        from upathtools.filesystems.base.rooted import RootedFileSystem
 
         if root:
-            fs = DirFileSystem(path=root, fs=fs)
+            fs = RootedFileSystem(path=root, fs=fs)
         if self.cached:
             fs = WholeFileCacheFileSystem(fs=fs)
         return fs

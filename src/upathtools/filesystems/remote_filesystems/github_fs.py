@@ -5,6 +5,7 @@ import contextlib
 import logging
 import os
 from typing import TYPE_CHECKING, Any, Literal, Self, Unpack, overload
+from urllib.parse import quote
 import weakref
 
 from fsspec.utils import infer_storage_options
@@ -322,11 +323,14 @@ class GithubFileSystem(BaseAsyncFileSystem[GithubPath, GithubInfo]):
         Returns:
             File contents as bytes
         """
-        session = await self.set_session()
         path = self._strip_protocol(path)
+        if not {".", ".."}.isdisjoint(path.split("/")):
+            # Not a name git allows. In the URL it would lead to another repository.
+            raise FileNotFoundError(path)
+        session = await self.set_session()
         sha = kwargs.get("sha", self.root)
 
-        url = self.content_url.format(org=self.org, repo=self.repo, path=path, sha=sha)
+        url = self.content_url.format(org=self.org, repo=self.repo, path=quote(path), sha=sha)
         r = await session.get(url)
         if r.status_code == 404:  # noqa: PLR2004
             raise FileNotFoundError(path)
