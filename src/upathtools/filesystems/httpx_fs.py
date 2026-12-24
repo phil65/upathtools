@@ -338,7 +338,7 @@ class HTTPFileSystem(BaseAsyncFileSystem[HttpPath, HttpInfo]):
             msg = "Only 'overwrite' mode is supported"
             raise NotImplementedError(msg)
 
-        def gen_chunks():
+        async def gen_chunks() -> AsyncIterator[bytes]:  # AsyncClient takes no sync iterators
             if isinstance(lpath, io.IOBase):
                 context = nullcontext(lpath)
                 use_seek = False
