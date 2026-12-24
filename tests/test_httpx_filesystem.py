@@ -557,6 +557,25 @@ def test_multi_download(server, tmpdir):
     assert open(fnb, "rb").read() == data  # noqa: PTH123, SIM115
 
 
+@pytest.mark.parametrize("method", ["post", "put"])
+def test_put_file(server, reset_files, tmp_path, method):
+    h = fsspec.filesystem("http")
+    (tmp_path / "afile").write_bytes(data)
+    url = server.address + "/index/uploaded"
+    callback = fsspec.Callback()
+    h.put_file(str(tmp_path / "afile"), url, chunk_size=1000, callback=callback, method=method)
+    assert h.cat_file(url) == data
+    assert callback.size == callback.value == len(data)
+
+
+def test_put(server, reset_files, tmp_path):
+    h = fsspec.filesystem("http")
+    (tmp_path / "afile").write_bytes(data)
+    url = server.address + "/index/uploaded"
+    h.put(str(tmp_path / "afile"), url)
+    assert h.cat_file(url) == data
+
+
 def test_ls(server):
     h = fsspec.filesystem("http")
     ls = h.ls(server.address + "/data/20020401/", detail=False)
