@@ -166,8 +166,11 @@ class URIFileSystemConfig(FileSystemConfig):
         protocol = parsed.scheme or "file"
         if protocol == "file":
             return protocol, parsed.path
-        # The part that is a path differs: HTTP needs the whole URL
-        return protocol, fsspec.get_filesystem_class(protocol)._strip_protocol(self.uri)
+        # The part that is a path differs: HTTP needs the URL, up to the folder's name
+        uri = self.uri
+        if protocol in ("http", "https"):
+            uri = parsed._replace(query="", fragment="").geturl().rstrip("/")
+        return protocol, fsspec.get_filesystem_class(protocol)._strip_protocol(uri)
 
     def _root(self) -> str | None:
         """`root_path` if set, otherwise the URI's path."""

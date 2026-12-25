@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from upathtools import read_path
+from upathtools.filesystems import AsyncLocalFileSystem
 from upathtools_config import URIFileSystemConfig
 
 
@@ -53,11 +54,31 @@ def test_http(server: str, path: str, cached: bool) -> None:
     assert config.create_upath("a.txt").read_text() == "hello"
 
 
-def test_http_listing_and_host_only(server: str) -> None:
+@pytest.mark.parametrize("path", ["/pub", "/pub/", "/pub/?q=1", "/pub?q=/a#b"])
+def test_http_listing(server: str, path: str) -> None:
     pytest.importorskip("aiohttp")
-    fs = URIFileSystemConfig(uri=f"{server}/pub").create_fs()
+    config = URIFileSystemConfig(uri=server + path)
+    fs = config.create_fs()
     assert sorted(name.strip("/") for name in fs.ls("", detail=False)) == ["a.txt", "sub"]
-    assert URIFileSystemConfig(uri=server).create_fs().cat_file("pub/a.txt") == b"hello"
+    assert fs.cat_file("a.txt") == b"hello"
+    assert config.create_upath("sub/b.txt").read_text() == "nested"
+
+
+@pytest.mark.parametrize("path", ["", "/"])
+def test_http_host_only(server: str, path: str) -> None:
+    pytest.importorskip("aiohttp")
+    fs = URIFileSystemConfig(uri=server + path).create_fs()
+    assert fs.cat_file("pub/a.txt") == b"hello"
+
+
+def test_asynclocal(folder: Path) -> None:
+    path = (folder / "pub").as_posix()
+    config = URIFileSystemConfig(uri=f"asynclocal://{path}")
+    assert config.create_fs().cat_file("a.txt") == b"hello"
+    assert config.create_upath("a.txt").read_text() == "hello"
+    fs = AsyncLocalFileSystem()
+    assert fs.cat_file(f"asynclocal://{path}/a.txt") == b"hello"
+    assert fs.ls(f"asynclocal://{path}/sub", detail=False) == [f"{path}/sub/b.txt"]
 
 
 @pytest.mark.parametrize(
@@ -65,6 +86,8 @@ def test_http_listing_and_host_only(server: str) -> None:
     [
         ("https://example.com", "https://example.com"),
         ("https://example.com/a", "https://example.com/a"),
+        ("https://example.com/a/", "https://example.com/a"),
+        ("https://example.com/a?b=/c/#d", "https://example.com/a"),
         ("ftp://example.com/data", "/data"),
         ("memory://data/x", "/data/x"),
         ("memory://", None),
