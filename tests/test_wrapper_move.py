@@ -1,6 +1,7 @@
 """Recursive moves of WrapperFileSystem, for filesystems without a move of their own."""
 
 from contextlib import nullcontext
+from pathlib import Path
 from typing import Any
 
 from fsspec.implementations.dirfs import DirFileSystem
@@ -154,7 +155,7 @@ def _files(folder) -> list[str]:
 async def test_other_names_of_the_source_keep_it(
     folder, tmp_path, source: str, target: str
 ) -> None:
-    (tmp_path / "link").symlink_to("a")
+    (tmp_path / "link").symlink_to("a", target_is_directory=True)
     files = _files(tmp_path)
     with pytest.raises(OSError, match=r"itself|link"):
         await WrapperFileSystem(folder, asynchronous=True)._mv(source, target, recursive=True)
@@ -171,7 +172,7 @@ async def test_moving_the_root_keeps_it(folder, tmp_path, target: str) -> None:
 
 
 async def test_moving_a_pattern_leaves_the_files_behind_links(folder, tmp_path) -> None:
-    (tmp_path / "a/link").symlink_to("../outside")
+    (tmp_path / "a/link").symlink_to(Path("../outside"), target_is_directory=True)
     await WrapperFileSystem(folder, asynchronous=True)._mv("d/a/*", "d/new", recursive=True)
     assert (tmp_path / "outside/z").read_text() == "outside/z"
     assert (tmp_path / "new/link/z").read_text() == "outside/z"
