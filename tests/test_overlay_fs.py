@@ -137,3 +137,26 @@ async def test_write_into_directory_only_in_lower_layer(tmp_path) -> None:
     # Writing into a directory that exists in NO layer must still raise FileNotFoundError
     with pytest.raises(FileNotFoundError):
         await fs._pipe_file("missing_dir/x.py", b"nope")
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [
+        ("*", ["a", "readme.md"]),
+        ("*.md", ["readme.md"]),
+        ("**/*", ["a", "a/x.txt", "readme.md"]),
+        ("a/*", ["a/x.txt"]),
+    ],
+)
+async def test_glob_finds_the_same_with_and_without_a_leading_slash(
+    pattern: str, expected: list[str]
+) -> None:
+    upper, lower = IsolatedMemoryFileSystem(), IsolatedMemoryFileSystem()
+    upper.pipe_file("/readme.md", b"1")
+    lower.pipe_file("/a/x.txt", b"2")
+    fs = OverlayFileSystem(filesystems=[upper, lower])
+
+    assert sorted(await fs._glob(pattern)) == expected
+    assert sorted(await fs._glob(f"/{pattern}")) == [f"/{path}" for path in expected]
+    found = await fs._glob(pattern, detail=True)
+    assert sorted(info["name"] for info in found.values()) == sorted(found) == expected

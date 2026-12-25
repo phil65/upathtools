@@ -178,6 +178,32 @@ class OverlayFileSystem(BaseAsyncFileSystem[OverlayPath, OverlayInfo]):
                 continue
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
 
+    async def _glob(
+        self,
+        path: str,
+        maxdepth: int | None = None,
+        *,
+        detail: bool = False,
+        **kwargs: Any,
+    ) -> list[str] | dict[str, OverlayInfo]:
+        """Glob for files matching a pattern.
+
+        A pattern finds the same files with and without a leading slash. The paths of
+        the result have one if the pattern has one.
+        """
+        pattern = self._strip_protocol(path)
+        if pattern.startswith("/"):
+            return await super()._glob(path, maxdepth, detail=detail, **kwargs)
+        slash = "/" if path.endswith("/") and not pattern.endswith("/") else ""
+        found = await super()._glob(f"/{pattern}{slash}", maxdepth, detail=True, **kwargs)
+        relative: dict[str, OverlayInfo] = {}
+        for name, info in found.items():
+            key = name.lstrip("/") or self.root_marker
+            relative[key] = OverlayInfo(**(info | {"name": key}))
+        return relative if detail else list(relative)
+
+    glob = sync_wrapper(_glob)
+
     async def _ensure_upper_parent(self, path: str) -> None:
         """Create parent directory in upper layer when it only exists in a lower layer."""
         parent = self._parent(path)
