@@ -56,6 +56,7 @@ def test_ls_links(fs: CloudflareFS, tmp_path: Path) -> None:
     assert names == [f"{tmp_path}/{name}" for name in ("dirlink", "link", "my link", "sub")]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="BSD ls shows device numbers differently")
 def test_ls_device_files(fs: CloudflareFS) -> None:
     entries = {info["name"]: info for info in fs.ls("/dev")}
     assert entries["/dev/null"]["size"] == 0
