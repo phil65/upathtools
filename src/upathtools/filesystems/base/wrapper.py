@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from glob import has_magic
 import inspect
 from itertools import groupby
+import posixpath
 import sys
 import threading
 from typing import TYPE_CHECKING, Any, Literal, overload
@@ -14,7 +15,8 @@ from fsspec import filesystem
 from fsspec.asyn import AsyncFileSystem, _run_coros_in_chunks
 from fsspec.callbacks import DEFAULT_CALLBACK
 from fsspec.implementations.local import LocalFileSystem
-from fsspec.utils import other_paths
+from fsspec.spec import AbstractFileSystem
+from fsspec.utils import common_prefix, other_paths
 from upath.registry import get_upath_class
 
 from upathtools.async_helpers import sync_wrapper
@@ -32,7 +34,6 @@ from upathtools.filesystems.base.rooted import RootedFileSystem
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from fsspec.spec import AbstractFileSystem
     from upath import UPath
 
     # Callback for single info dict: receives info dict + filesystem, returns enriched dict
@@ -59,6 +60,16 @@ def _has_parent(path: str, directories: set[str]) -> bool:
         if path in directories:
             return True
     return False
+
+
+def _normalize(path: str) -> str:
+    """Path without `.`, `..` and repeated slashes, for comparisons."""
+    return posixpath.normpath(f"/{path.lstrip('/')}")
+
+
+def _is_inside(path: str, directories: set[str]) -> bool:
+    """Whether one of the normalized directories contains the normalized path."""
+    return path != "/" and ("/" in directories or _has_parent(path, directories))
 
 
 @dataclass(frozen=True)
@@ -631,7 +642,12 @@ class WrapperFileSystem(AsyncFileSystem):
 
     async def _mv(self, path1: str, path2: str, recursive: bool = False, **kwargs: Any) -> None:
         self._ensure_initialized()
-        if isinstance(self.fs, SupportsMv):
+        # AsyncFileSystemWrapper has a move for every filesystem: fsspec's generic one, which
+        # also removes the copies if the target is inside of the source
+        is_generic = getattr(type(getattr(self.fs, "sync_fs", None)), "mv", None) is (
+            AbstractFileSystem.mv
+        )
+        if isinstance(self.fs, SupportsMv) and not is_generic:
             await self.fs._mv(path1, path2, recursive=recursive, **kwargs)
             return
         # fsspec's generic move: copy, then remove the source
@@ -661,9 +677,18 @@ class WrapperFileSystem(AsyncFileSystem):
         fs = self.fs
         if fs._strip_protocol(source) == fs._strip_protocol(target):
             return
-        is_pattern = has_magic(source)
+        # A name can have wildcard characters itself
+        is_literal = has_magic(source) and await fs._exists(source)
+        is_pattern = has_magic(source) and not is_literal
         batch_size = batch_size or fs.batch_size
-        paths = await fs._expand_path(source, recursive=recursive, maxdepth=maxdepth)
+
+        async def expand() -> list[str]:
+            literal = {"assume_literal": True} if is_literal else {}
+            return await fs._expand_path(
+                [source], recursive=recursive, maxdepth=maxdepth, **literal
+            )
+
+        paths = await expand()
         if not recursive:
             paths = [path for path in paths if not await fs._isdir(path)]
             if not paths:
@@ -674,15 +699,20 @@ class WrapperFileSystem(AsyncFileSystem):
         else:
             is_dir = target.endswith("/") or await fs._isdir(target)
             into = is_dir and not source.endswith("/")
-        targets = other_paths(paths, target, exists=into)
+        if into and "/" not in (name := common_prefix(paths)):  # `other_paths` drops the name
+            targets = other_paths(paths, f"{target.rstrip('/')}/{name}")
+        else:
+            targets = other_paths(paths, target, exists=into)
 
         stripped = [fs._strip_protocol(path) for path in targets]
         if stripped == paths:
             return
         sources = set(paths)
-        if any(path in sources or (recursive and _has_parent(path, sources)) for path in stripped):
-            msg = f"Cannot move {source} into itself: {target}"
-            raise OSError(msg)
+        normalized = {_normalize(path) for path in paths}
+        for path in map(_normalize, stripped):
+            if path in normalized or (recursive and _is_inside(path, normalized)):
+                msg = f"Cannot move {source} into itself: {target}"
+                raise OSError(msg)
 
         # Directories first, from the top: some filesystems need them for the files
         parents = {_parent(path) for path in paths}
@@ -706,16 +736,23 @@ class WrapperFileSystem(AsyncFileSystem):
                 if isinstance(result, BaseException):
                     raise result
 
-        if not is_pattern and maxdepth is None:
-            await fs._rm(source, recursive=recursive)
-            return
+        if recursive and any(_has_parent(path, sources) for path in {*await expand()} - sources):
+            msg = f"{source} has new files (is {target} a link into it?), so it is not removed"
+            raise OSError(msg)
         # Not the pattern again: it can match the copies, or what is too deep to be copied
+        if maxdepth is None:
+            # Folders as a whole: files behind links in them have been copied, but stay
+            tops = [path for path in paths if not _has_parent(path, sources)]
+            folders = [path for path in tops if path in parents or await fs._isdir(path)]
+            for path in [path for path in folders if not has_magic(path)]:
+                await fs._rm(path, recursive=True)
+                paths = [p for p in paths if p != path and not p.startswith(f"{path}/")]
         is_dirs = await _run_coros_in_chunks(
             [fs._isdir(path) for path in paths], batch_size=batch_size, nofiles=True
         )
         directories = {path for path, is_dir in zip(paths, is_dirs, strict=True) if is_dir}
         await _run_coros_in_chunks(
-            [fs._rm_file(path) for path in sources - directories],
+            [fs._rm_file(path) for path in paths if path not in directories],
             batch_size=batch_size,
             nofiles=True,
         )
