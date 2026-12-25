@@ -119,3 +119,25 @@ async def test_write_preserves_subpages_and_creates_under_resolved_parent() -> N
     with pytest.raises(FileNotFoundError):
         await fs3._pipe_file("/MissingParent/New", b"orphan")
     assert not any(entry.startswith("create page") for entry in log3)
+
+
+async def test_write_keeps_subpages_in_other_blocks() -> None:
+    fs, log, state = _make_workspace()
+    page = {"id": "inner", "type": "child_page", "child_page": {"title": "Inner"}}
+    column = {"id": "column", "type": "column", "has_children": True}
+    state["blocks"]["proj"].append({"id": "columns", "type": "column_list", "has_children": True})
+    state["blocks"]["columns"] = [column]
+    state["blocks"]["column"] = [page]
+    await fs._pipe_file("/Project", b"updated text")
+    assert [entry for entry in log if entry.startswith("delete")] == ["delete block para-1"]
+
+
+@pytest.mark.parametrize(
+    ("content", "mode", "error"),
+    [(b"\xff", "overwrite", UnicodeDecodeError), (b"text", "create", FileExistsError)],
+)
+async def test_refused_write_deletes_nothing(content: bytes, mode: Any, error: type) -> None:
+    fs, log, _ = _make_workspace()
+    with pytest.raises(error):
+        await fs._pipe_file("/Project", content, mode=mode)
+    assert log == []

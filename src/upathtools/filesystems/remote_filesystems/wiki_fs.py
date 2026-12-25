@@ -444,23 +444,27 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
 
         path = self._strip_protocol(path)
         self._local_path(path)  # refuse before pulling
-        await self._pull_latest_changes()
-        file_path = self._local_path(path)
-        file_path.parent.mkdir(parents=True, exist_ok=True)
-        with file_path.open("wb") as f:
-            f.write(value)
-        file = pathlib.Path(path)
-        page_title = file.stem.replace("-", " ")
-        msg = kwargs.get("message", f"Update {page_title}")
-        try:
-            await self.run_cmd(["git", "--literal-pathspecs", "add", "--", path])
-            await self.run_cmd(["git", "commit", "-m", msg])
-            await self.run_cmd(["git", "push", "origin", "HEAD:master"])
-        except subprocess.CalledProcessError as e:
-            await self._run_git(["git", "reset", "--hard", "origin/master"], check=False)
-            await self._run_git(["git", "clean", "-fd"], check=False)
-            error_msg = f"Error pushing changes: {e.stderr}"
-            raise RuntimeError(error_msg) from e
+        # One write at a time: they share the clone, and a failed one resets it
+        async with self._pull_lock:
+            await self._pull_latest_changes()
+            file_path = self._local_path(path)
+            if file_path.is_file() and file_path.read_bytes() == value:
+                return  # there would be nothing to commit
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            with file_path.open("wb") as f:
+                f.write(value)
+            file = pathlib.Path(path)
+            page_title = file.stem.replace("-", " ")
+            msg = kwargs.get("message", f"Update {page_title}")
+            try:
+                await self.run_cmd(["git", "--literal-pathspecs", "add", "--", path])
+                await self.run_cmd(["git", "commit", "-m", msg])
+                await self.run_cmd(["git", "push", "origin", "HEAD:master"])
+            except subprocess.CalledProcessError as e:
+                await self._run_git(["git", "reset", "--hard", "origin/master"], check=False)
+                await self._run_git(["git", "clean", "-fd"], check=False)
+                error_msg = f"Error pushing changes: {e.stderr}"
+                raise RuntimeError(error_msg) from e
 
         self.dircache.clear()  # Invalidate cache
 
@@ -482,26 +486,26 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
 
         path = self._strip_protocol(path)
         self._local_path(path)  # refuse before pulling
-        await self._ensure_initialized()
-        await self._pull_latest_changes()
-        file_path = self._local_path(path)
-        if not file_path.exists():
-            msg = f"Wiki page not found: {path}"
-            raise FileNotFoundError(msg)
-        try:
-            file_path.unlink()  # Delete file
-            # Stage the deletion
-            await self.run_cmd(["git", "--literal-pathspecs", "rm", "--", path])
-            file = pathlib.Path(path)
-            page_title = file.stem.replace("-", " ")
-            msg = kwargs.get("message", f"Delete {page_title}")
-            await self.run_cmd(["git", "commit", "-m", msg])
-            await self.run_cmd(["git", "push", "origin", "HEAD:master"])
-        except subprocess.CalledProcessError as e:
-            await self._run_git(["git", "reset", "--hard", "origin/master"], check=False)
-            await self._run_git(["git", "clean", "-fd"], check=False)
-            error_msg = f"Error deleting file: {e.stderr}"
-            raise RuntimeError(error_msg) from e
+        async with self._pull_lock:
+            await self._pull_latest_changes()
+            file_path = self._local_path(path)
+            if not file_path.exists():
+                msg = f"Wiki page not found: {path}"
+                raise FileNotFoundError(msg)
+            try:
+                file_path.unlink()  # Delete file
+                # Stage the deletion
+                await self.run_cmd(["git", "--literal-pathspecs", "rm", "--", path])
+                file = pathlib.Path(path)
+                page_title = file.stem.replace("-", " ")
+                msg = kwargs.get("message", f"Delete {page_title}")
+                await self.run_cmd(["git", "commit", "-m", msg])
+                await self.run_cmd(["git", "push", "origin", "HEAD:master"])
+            except subprocess.CalledProcessError as e:
+                await self._run_git(["git", "reset", "--hard", "origin/master"], check=False)
+                await self._run_git(["git", "clean", "-fd"], check=False)
+                error_msg = f"Error deleting file: {e.stderr}"
+                raise RuntimeError(error_msg) from e
 
         self.dircache.clear()  # Invalidate cache
 

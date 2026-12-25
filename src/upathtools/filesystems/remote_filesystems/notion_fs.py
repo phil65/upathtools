@@ -169,6 +169,17 @@ class NotionFileSystem(BaseAsyncFileSystem[NotionPath, NotionInfo]):
             cursor = response["next_cursor"]
         return blocks
 
+    async def _has_subpages(self, block: dict[str, Any]) -> bool:
+        """Whether a block is a page or a database, or has one in it (a toggle, a column)."""
+        if block.get("type") in ("child_page", "child_database"):
+            return True
+        if not block.get("has_children"):
+            return False
+        for child in await self._list_block_children(block["id"]):
+            if await self._has_subpages(child):
+                return True
+        return False
+
     async def _get_page_id_from_path(self, path: str) -> str | None:
         """Convert a path to a Notion page ID by walking children from `parent_page_id`."""
         stripped = path.strip("/")
@@ -315,6 +326,8 @@ class NotionFileSystem(BaseAsyncFileSystem[NotionPath, NotionInfo]):
     ) -> None:
         """Write content to a file."""
         path = self._strip_protocol(path)
+        if mode == "create" and await self._get_page_id_from_path(path):
+            raise FileExistsError(path)
         await self._write_page_content(path, value)
 
     async def _read_page_content(self, page_id: str) -> str:
@@ -338,6 +351,8 @@ class NotionFileSystem(BaseAsyncFileSystem[NotionPath, NotionInfo]):
 
     async def _write_page_content(self, path: str, content: str | bytes) -> None:
         """Write content to a Notion page."""
+        if isinstance(content, bytes):  # before anything is deleted
+            content = content.decode("utf-8")
         stripped = path.strip("/")
         if not stripped:
             msg = "Cannot write content to root path"
@@ -363,7 +378,7 @@ class NotionFileSystem(BaseAsyncFileSystem[NotionPath, NotionInfo]):
             if page_id:
                 await self.notion.pages.update(page_id=page_id, properties=properties)
                 for block in await self._list_block_children(page_id):
-                    if block.get("type") in ("child_page", "child_database"):
+                    if await self._has_subpages(block):
                         continue
                     await self.notion.blocks.delete(block_id=block["id"])
             else:
@@ -375,9 +390,6 @@ class NotionFileSystem(BaseAsyncFileSystem[NotionPath, NotionInfo]):
                 page_id = response["id"]
                 assert page_id
                 self._path_cache[norm_path] = page_id
-
-            if isinstance(content, bytes):
-                content = content.decode("utf-8")
 
             chunks = [content[i : i + 2000] for i in range(0, len(content), 2000)]
             for chunk in chunks:

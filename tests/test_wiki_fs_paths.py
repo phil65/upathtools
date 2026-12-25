@@ -386,3 +386,12 @@ def test_failed_push_resets_local_clone(
         assert not fs.exists("Unpushed.md")
     finally:
         fs.close()
+
+
+def test_concurrent_writes_all_arrive(fs: WikiFileSystem, bare: pathlib.Path) -> None:
+    """Writes share the clone: a failed one must not reset what another one has committed."""
+    pages = {f"P{i}.md": str(i).encode() for i in range(5)}
+    fs.pipe(pages)  # concurrently
+    fs.pipe_file("P0.md", b"0")  # nothing to commit
+    names = _git("ls-tree", "--name-only", "master", cwd=bare).split()
+    assert pages.keys() <= set(names)
