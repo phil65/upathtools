@@ -12,11 +12,12 @@ import types
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args, get_origin, is_typeddict, overload
 
 import fsspec
-from fsspec.asyn import AsyncFileSystem, _run_coros_in_chunks
+from fsspec.asyn import _run_coros_in_chunks
 from fsspec.spec import AbstractFileSystem
 from fsspec.utils import glob_translate
 from upath import UPath, registry
 
+from upathtools.filesystems.base.buffered import BufferedWriteFileSystem
 from upathtools.filesystems.base.file_objects import AsyncBufferedFile
 
 
@@ -94,7 +95,7 @@ def _info_dict_fields(cls: type) -> list[str]:
 
 
 class BaseAsyncFileSystem[TPath: UPath, TInfoDict: Mapping[str, Any] = dict[str, Any]](
-    AsyncFileSystem
+    BufferedWriteFileSystem
 ):
     """Async filesystem base with parallelized directory traversal.
 

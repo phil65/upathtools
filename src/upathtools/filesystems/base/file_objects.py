@@ -303,6 +303,7 @@ class BufferedWriter(io.BufferedIOBase):
         buffer: io.BytesIO,
         fs: AbstractFileSystem,
         path: str,
+        autocommit: bool = True,
         **kwargs: Any,
     ) -> None:
         """Initialize the writer.
@@ -311,13 +312,16 @@ class BufferedWriter(io.BufferedIOBase):
             buffer: Buffer to store content
             fs: Filesystem instance with pipe_file method
             path: Path to write to
+            autocommit: Write when closed; if False, `commit()` does (fsspec transactions)
             **kwargs: Additional arguments to pass to pipe_file
         """
         super().__init__()
         self.buffer = buffer
         self.fs = fs
         self.path = path
+        self.autocommit = autocommit
         self.kwargs = kwargs
+        self._pending: bytes | None = None
 
     def write(self, data: Buffer) -> int:
         """Write data to the buffer.
@@ -329,11 +333,27 @@ class BufferedWriter(io.BufferedIOBase):
 
     def close(self) -> None:
         """Close the writer and write content to the filesystem."""
-        if not self.closed:
-            content = self.buffer.getvalue()
+        if self.closed:
+            return
+        self._pending = self.buffer.getvalue()
+        self.buffer.close()
+        super().close()  # also if the write fails: garbage collection must not repeat it
+        if self.autocommit:
+            self.commit()
+
+    def commit(self) -> None:
+        """Write the content of the closed file to the filesystem, unless that is done."""
+        if self._pending is not None:
+            content, self._pending = self._pending, None
             self.fs.pipe_file(self.path, content, **self.kwargs)
-            self.buffer.close()
-            super().close()
+
+    def discard(self) -> None:
+        """Drop the content of the closed file."""
+        self._pending = None
+
+    def tell(self) -> int:
+        """Number of bytes written, with the existing ones in append mode."""
+        return self.buffer.tell()
 
     def readable(self) -> bool:
         """Whether the writer is readable."""

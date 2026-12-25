@@ -22,6 +22,7 @@ from fsspec.asyn import AsyncFileSystem
 
 from upathtools.async_helpers import sync_wrapper
 from upathtools.async_ops import is_loop_bound, to_async_fs
+from upathtools.filesystems.base.buffered import BufferedWriteFileSystem
 from upathtools.filesystems.base.filefilesystem import BaseAsyncFileFileSystem, ProbeResult
 
 
@@ -109,7 +110,7 @@ def _get_extension(path: str) -> str:
     return PurePosixPath(path).suffix.lstrip(".").lower()
 
 
-class DelegatingFileSystem(AsyncFileSystem):
+class DelegatingFileSystem(BufferedWriteFileSystem):
     """Filesystem that auto-delegates to file-based sub-filesystems.
 
     When accessing a file with a supported extension (e.g., `.md`, `.db`, `.py`),
