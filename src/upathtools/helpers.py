@@ -92,6 +92,8 @@ def copy(
         output_path: path where file should get copied to.
         exist_ok: Whether exception should be raised in case stuff would get overwritten
     """
+    from upathtools.filesystems.base.rooted import _escapes_root
+
     output_p = to_upath(output_path)
     source_p = to_upath(source_path)
     if source_p.is_dir():
@@ -102,7 +104,11 @@ def copy(
         for src_file in source_p.rglob("*"):
             if src_file.is_dir():
                 continue
-            _copy_file(src_file, output_p / src_file.relative_to(source_p).as_posix(), exist_ok)
+            relative = src_file.relative_to(source_p).as_posix()
+            if _escapes_root(relative):  # archives can contain such names
+                msg = f"{relative!r} leads out of the target directory {output_p}"
+                raise ValueError(msg)
+            _copy_file(src_file, output_p / relative, exist_ok)
         output_p.mkdir(parents=True, exist_ok=True)
     else:
         if output_p.is_dir():

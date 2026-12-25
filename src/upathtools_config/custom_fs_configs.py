@@ -231,22 +231,21 @@ class MountsFilesystemConfig(FileSystemConfig):
 
     Keys are the mount point paths where filesystems will be accessible.
     Values can be:
-    - URI strings: "github://org:repo@ref", "s3://bucket", "file:///path"
+    - URI strings: "github://org:repo@ref", "s3://bucket", "file:///path". The mount point
+      is the URI's path, not the whole filesystem.
     - Full config objects: {"type": "github", "org": "...", "repo": "..."}
     """
 
     def _create_target_fs(self) -> AbstractFileSystem:
         """Create a UnionFileSystem from the mount configurations."""
-        from upath import UPath
-
         from upathtools.filesystems import UnionFileSystem
+        from upathtools.helpers import upath_to_fs
         from upathtools_config.base import URIFileSystemConfig
 
         filesystems: dict[str, Any] = {}
         for mount_point, fs_config in self.mounts.items():
             if isinstance(fs_config, str):
-                # URI string - use UPath which handles custom URI parsing (e.g. github://org:repo@sha)
-                fs = UPath(fs_config).fs
+                fs = upath_to_fs(fs_config, asynchronous=False)  # At the URI's path
             elif isinstance(fs_config, dict):
                 # Dict config - need to instantiate the right config class
                 fs_type = fs_config.get("type", "uri")
