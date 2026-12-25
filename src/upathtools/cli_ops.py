@@ -150,7 +150,7 @@ def _resolve_path(path: str, base: UPath) -> UPath:
     if not path or path == ".":
         return base
     if path.startswith("/"):
-        return type(base)(path, protocol=base.protocol, **base.storage_options)
+        return base.with_segments(path)
     return base / path
 
 
@@ -242,12 +242,8 @@ def _matches_filters(path: UPath, include: str | None, exclude: str | None) -> b
 
 
 def _is_binary(data: bytes) -> bool:
-    """Check if data appears to be binary."""
-    if b"\x00" in data[:8192]:
-        return True
-    text_chars = set(bytes(range(32, 127)) + b"\n\r\t\f\b")
-    non_text = sum(1 for byte in data[:8192] if byte not in text_chars)
-    return non_text > len(data[:8192]) * 0.3
+    """Check if data appears to be binary (contains a NUL byte in the first 8KB)."""
+    return b"\x00" in data[:8192]
 
 
 async def _agrep_file(
@@ -474,6 +470,9 @@ async def ahead(
     resolved = _resolve_path(path, base)
     data = await asyncio.to_thread(resolved.read_bytes)
 
+    if n <= 0:
+        return b"" if as_bytes else ""
+
     if as_bytes:
         byte_lines = data.split(b"\n")[:n]
         return b"\n".join(byte_lines)
@@ -519,6 +518,9 @@ async def atail(
     """Get last n lines of a file asynchronously."""
     resolved = _resolve_path(path, base)
     data = await asyncio.to_thread(resolved.read_bytes)
+
+    if n <= 0:
+        return b"" if as_bytes else ""
 
     if as_bytes:
         byte_lines = data.split(b"\n")[-n:]
@@ -759,16 +761,8 @@ async def amkdir(
     await asyncio.to_thread(resolved.mkdir, parents=parents, exist_ok=exist_ok, mode=mode)
 
 
-async def arm(
-    path: str,
-    base: UPath,
-    *,
-    recursive: bool = False,
-    force: bool = False,
-) -> None:
-    """Remove file or directory asynchronously."""
-    resolved = _resolve_path(path, base)
-
+async def _arm_resolved(resolved: UPath, *, recursive: bool = False, force: bool = False) -> None:
+    """Remove an already-resolved UPath."""
     try:
         stat_result = await asyncio.to_thread(resolved.stat)
     except OSError, ValueError:
@@ -782,11 +776,65 @@ async def arm(
             raise IsADirectoryError(msg)
         children = await asyncio.to_thread(_list_children, resolved)
         for child in children:
-            typ = type(resolved)("/", protocol=resolved.protocol, **resolved.storage_options)
-            await arm(str(child), base=typ, recursive=True, force=force)
-        await asyncio.to_thread(resolved.rmdir)
+            await _arm_resolved(child, recursive=True, force=force)
+        if await asyncio.to_thread(resolved.exists):
+            await asyncio.to_thread(resolved.rmdir)
     else:
         await asyncio.to_thread(resolved.unlink)
+
+
+async def arm(
+    path: str,
+    base: UPath,
+    *,
+    recursive: bool = False,
+    force: bool = False,
+) -> None:
+    """Remove file or directory asynchronously."""
+    await _arm_resolved(_resolve_path(path, base), recursive=recursive, force=force)
+
+
+async def _acp_resolved(
+    src_resolved: UPath,
+    dst_resolved: UPath,
+    *,
+    recursive: bool = False,
+    force: bool = False,
+) -> None:
+    """Copy an already-resolved UPath to another UPath."""
+    try:
+        src_stat = await asyncio.to_thread(src_resolved.stat)
+    except OSError, ValueError:
+        msg = f"Source not found: {src_resolved}"
+        raise FileNotFoundError(msg) from None
+
+    try:
+        await asyncio.to_thread(dst_resolved.stat)
+    except OSError, ValueError:
+        pass  # Destination doesn't exist, that's fine
+    else:
+        if not force:
+            msg = f"Destination exists: {dst_resolved}"
+            raise FileExistsError(msg)
+
+    if stat.S_ISDIR(src_stat.st_mode):
+        if not recursive:
+            msg = f"Cannot copy directory without recursive=True: {src_resolved}"
+            raise IsADirectoryError(msg)
+
+        await asyncio.to_thread(dst_resolved.mkdir, parents=True, exist_ok=True)
+        children = await asyncio.to_thread(_list_children, src_resolved)
+        for child in children:
+            await _acp_resolved(
+                child,
+                dst_resolved / child.name,
+                recursive=True,
+                force=force,
+            )
+    else:
+        await asyncio.to_thread(dst_resolved.parent.mkdir, parents=True, exist_ok=True)
+        data = await asyncio.to_thread(src_resolved.read_bytes)
+        await asyncio.to_thread(dst_resolved.write_bytes, data)
 
 
 async def acp(
@@ -798,43 +846,12 @@ async def acp(
     force: bool = False,
 ) -> None:
     """Copy file or directory asynchronously."""
-    src_resolved = _resolve_path(src, base)
-    dst_resolved = _resolve_path(dst, base)
-
-    try:
-        src_stat = await asyncio.to_thread(src_resolved.stat)
-    except OSError, ValueError:
-        msg = f"Source not found: {src_resolved}"
-        raise FileNotFoundError(msg) from None
-
-    try:
-        await asyncio.to_thread(dst_resolved.stat)
-        # Destination exists
-        if not force:
-            msg = f"Destination exists: {dst_resolved}"
-            raise FileExistsError(msg)
-    except OSError, ValueError:
-        pass  # Destination doesn't exist, that's fine
-
-    if stat.S_ISDIR(src_stat.st_mode):
-        if not recursive:
-            msg = f"Cannot copy directory without recursive=True: {src_resolved}"
-            raise IsADirectoryError(msg)
-
-        await asyncio.to_thread(dst_resolved.mkdir, parents=True, exist_ok=True)
-        children = await asyncio.to_thread(_list_children, src_resolved)
-        for child in children:
-            await acp(
-                str(child),
-                str(dst_resolved / child.name),
-                base=type(base)("/", protocol=base.protocol, **base.storage_options),
-                recursive=True,
-                force=force,
-            )
-    else:
-        await asyncio.to_thread(dst_resolved.parent.mkdir, parents=True, exist_ok=True)
-        data = await asyncio.to_thread(src_resolved.read_bytes)
-        await asyncio.to_thread(dst_resolved.write_bytes, data)
+    await _acp_resolved(
+        _resolve_path(src, base),
+        _resolve_path(dst, base),
+        recursive=recursive,
+        force=force,
+    )
 
 
 async def amv(
@@ -856,19 +873,19 @@ async def amv(
 
     try:
         await asyncio.to_thread(dst_resolved.stat)
-        # Destination exists
+    except OSError, ValueError:
+        pass  # Destination doesn't exist, that's fine
+    else:
         if not force:
             msg = f"Destination exists: {dst_resolved}"
             raise FileExistsError(msg)
-    except OSError, ValueError:
-        pass  # Destination doesn't exist, that's fine
 
     try:
         await asyncio.to_thread(src_resolved.rename, dst_resolved)
     except OSError, NotImplementedError:
         src_is_dir = stat.S_ISDIR(src_stat.st_mode)
-        await acp(src, dst, base, recursive=src_is_dir, force=force)
-        await arm(src, base, recursive=True, force=True)
+        await _acp_resolved(src_resolved, dst_resolved, recursive=src_is_dir, force=force)
+        await _arm_resolved(src_resolved, recursive=True, force=True)
 
 
 async def adu(

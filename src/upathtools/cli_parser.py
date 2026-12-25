@@ -32,11 +32,86 @@ SHORT_TO_LONG = {
     "R": "recursive",
 }
 
+# Per-command option definitions: cli_name -> (kwarg_name, value_type)
+# bool options are flags (take no separate value argument); int/float/str consume one value.
+type OptionType = type[bool | int | float | str]
+type OptionSpec = tuple[str, OptionType]
+
+COMMAND_OPTIONS: dict[str, dict[str, OptionSpec]] = {
+    "grep": {
+        "recursive": ("recursive", bool),
+        "ignore_case": ("ignore_case", bool),
+        "invert_match": ("invert_match", bool),
+        "whole_word": ("whole_word", bool),
+        "fixed_string": ("fixed_string", bool),
+        "max_count": ("max_count", int),
+        "include": ("include", str),
+        "exclude": ("exclude", str),
+        "context_before": ("context_before", int),
+        "context_after": ("context_after", int),
+        "binary_files": ("binary_files", str),
+        "encoding": ("encoding", str),
+        "errors": ("errors", str),
+    },
+    "find": {
+        "name": ("name", str),
+        "iname": ("iname", str),
+        "type": ("type_", str),
+        "type_": ("type_", str),
+        "maxdepth": ("maxdepth", int),
+        "mindepth": ("mindepth", int),
+        "size_min": ("size_min", int),
+        "size_max": ("size_max", int),
+        "regex": ("regex", str),
+        "newer_than": ("newer_than", float),
+        "older_than": ("older_than", float),
+    },
+    "head": {
+        "n": ("n", int),
+        "encoding": ("encoding", str),
+        "errors": ("errors", str),
+        "as_bytes": ("as_bytes", bool),
+    },
+    "tail": {
+        "n": ("n", int),
+        "encoding": ("encoding", str),
+        "errors": ("errors", str),
+        "as_bytes": ("as_bytes", bool),
+    },
+    "cat": {
+        "encoding": ("encoding", str),
+        "errors": ("errors", str),
+    },
+    "wc": {
+        "encoding": ("encoding", str),
+        "errors": ("errors", str),
+    },
+    "ls": {
+        "all": ("all_", bool),
+        "all_": ("all_", bool),
+        "long": ("long", bool),
+        "human_readable": ("human_readable", bool),
+        "recursive": ("recursive", bool),
+        "sort_by": ("sort_by", str),
+        "reverse": ("reverse", bool),
+    },
+    "du": {
+        "human_readable": ("human_readable", bool),
+        "summarize": ("summarize", bool),
+        "max_depth": ("max_depth", int),
+    },
+    "diff": {
+        "context_lines": ("context_lines", int),
+        "encoding": ("encoding", str),
+        "errors": ("errors", str),
+    },
+}
+
 # find-style options written with a single dash (e.g. `find . -name "*.py"`)
 FIND_OPTIONS = {
     "name": "name",
     "iname": "iname",
-    "type": "type_",
+    "type": "type",
     "maxdepth": "maxdepth",
     "mindepth": "mindepth",
     "regex": "regex",
@@ -88,7 +163,7 @@ async def execute_cli_async(command: str, base: UPath) -> CLIResult:  # noqa: PL
         raise ValueError(msg)
 
     cmd = parts[0]
-    args, kwargs = _parse_args(parts[1:], find_style=cmd == "find")
+    args, kwargs = _parse_args(parts[1:], cmd=cmd)
 
     match cmd:
         case "grep":
@@ -162,16 +237,41 @@ def execute_cli(command: str, base: UPath) -> CLIResult:
     return _run_sync(execute_cli_async, command, base)
 
 
-def _parse_args(args: list[str], find_style: bool = False) -> tuple[list[str], dict[str, Any]]:
+def _coerce_value(value: str, opt_type: OptionType) -> Any:
+    """Convert an option string value to the declared option type."""
+    if opt_type is str:
+        return value
+    if opt_type is int:
+        return int(value)
+    if opt_type is float:
+        return float(value)
+    low = value.lower()
+    if low in ("true", "1", "yes"):
+        return True
+    if low in ("false", "0", "no"):
+        return False
+    msg = f"Invalid boolean value: {value!r}"
+    raise ValueError(msg)
+
+
+def _parse_args(
+    args: list[str],
+    *,
+    cmd: str = "",
+    find_style: bool | None = None,
+) -> tuple[list[str], dict[str, Any]]:
     """Parse positional args and flags from command arguments.
 
     Args:
         args: List of argument strings
+        cmd: Command name used to look up option types
         find_style: Accept find's single-dash long options (`-name`, `-type`, ...)
 
     Returns:
         Tuple of (positional_args, kwargs_dict)
     """
+    use_find_style = (cmd == "find") if find_style is None else find_style
+    options = COMMAND_OPTIONS.get(cmd, {})
     positional: list[str] = []
     kwargs: dict[str, Any] = {}
     i = 0
@@ -179,27 +279,63 @@ def _parse_args(args: list[str], find_style: bool = False) -> tuple[list[str], d
     while i < len(args):
         arg = args[i]
 
-        if find_style and arg.startswith("-") and arg[1:] in FIND_OPTIONS:
+        if arg == "--":
+            positional.extend(args[i + 1 :])
+            break
+
+        if use_find_style and arg.startswith("-") and arg[1:] in FIND_OPTIONS:
+            opt_key = FIND_OPTIONS[arg[1:]]
+            dest, opt_type = options.get(opt_key, (opt_key, str))
             if i + 1 < len(args):
-                kwargs[FIND_OPTIONS[arg[1:]]] = _parse_value(args[i + 1])
+                kwargs[dest] = _coerce_value(args[i + 1], opt_type)
                 i += 1
         elif arg.startswith("--"):
             # Long option
-            key = arg[2:].replace("-", "_")
-            if "=" in key:
-                k, v = key.split("=", 1)
-                kwargs[k] = _parse_value(v)
-            elif i + 1 < len(args) and not args[i + 1].startswith("-"):
-                kwargs[key] = _parse_value(args[i + 1])
-                i += 1
+            raw = arg[2:]
+            if "=" in raw:
+                raw_key, val = raw.split("=", 1)
+                key = raw_key.replace("-", "_")
+                spec = options.get(key)
+                if spec is not None:
+                    dest, opt_type = spec
+                    kwargs[dest] = _coerce_value(val, opt_type)
+                else:
+                    kwargs[key] = _parse_value(val)
             else:
-                kwargs[key] = True
+                key = raw.replace("-", "_")
+                spec = options.get(key)
+                if spec is not None:
+                    dest, opt_type = spec
+                    if opt_type is bool:
+                        kwargs[dest] = True
+                    elif i + 1 < len(args):
+                        kwargs[dest] = _coerce_value(args[i + 1], opt_type)
+                        i += 1
+                    else:
+                        msg = f"Option --{raw} requires a value"
+                        raise ValueError(msg)
+                else:
+                    kwargs[key] = True
         elif arg.startswith("-") and len(arg) > 1:
             # Short options
-            for char in arg[1:]:
+            for idx, char in enumerate(arg[1:]):
                 flag_name = SHORT_TO_LONG.get(char, char)
-                # Check if next arg is a value for this flag
-                if char in "nBAmdc" and i + 1 < len(args) and not args[i + 1].startswith("-"):
+                spec = options.get(flag_name)
+                if spec is not None:
+                    dest, opt_type = spec
+                    if opt_type is bool:
+                        kwargs[dest] = True
+                    elif idx + 1 < len(arg[1:]):
+                        # Attached value, e.g. -n5
+                        kwargs[dest] = _coerce_value(arg[idx + 2 :], opt_type)
+                        break
+                    elif i + 1 < len(args):
+                        kwargs[dest] = _coerce_value(args[i + 1], opt_type)
+                        i += 1
+                    else:
+                        msg = f"Option -{char} requires a value"
+                        raise ValueError(msg)
+                elif char in "nBAmdc" and i + 1 < len(args) and not args[i + 1].startswith("-"):
                     kwargs[flag_name] = _parse_value(args[i + 1])
                     i += 1
                 else:
