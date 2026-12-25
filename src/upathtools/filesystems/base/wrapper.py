@@ -22,6 +22,7 @@ from upath.registry import get_upath_class
 from upathtools.async_helpers import sync_wrapper
 from upathtools.async_ops import _for_running_loop, _has_async_impl, is_loop_bound, to_async_fs
 from upathtools.async_upath import AsyncUPath
+from upathtools.filesystems.base.buffered import BufferedWriteFileSystem
 from upathtools.filesystems.base.protocols import (
     SupportsChecksum,
     SupportsModified,
@@ -96,7 +97,7 @@ def _normalize_mount_path(path: str) -> str:
     return "/" + path.strip("/")
 
 
-class WrapperFileSystem(AsyncFileSystem):
+class WrapperFileSystem(BufferedWriteFileSystem):
     """Base class for filesystems that wrap another filesystem.
 
     This class delegates most operations to the wrapped filesystem using __getattr__.

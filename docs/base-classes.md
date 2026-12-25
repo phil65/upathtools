@@ -98,7 +98,7 @@ class MyFileSystem(BaseAsyncFileSystem[MyPath, MyInfoDict]):
         return info["type"] == "directory"
     
     async def _pipe_file(self, path: str, value: bytes, **kwargs) -> None:
-        """Write file contents."""
+        """Write file contents (`open()` for writing uses it too)."""
         # Implementation for writing
         pass
     

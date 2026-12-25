@@ -3,6 +3,7 @@
 import os
 from typing import Any, overload
 
+from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
 from fsspec.implementations.dirfs import DirFileSystem
 
 
@@ -44,3 +45,9 @@ class RootedFileSystem(DirFileSystem):
             msg = f"path {path!r} escapes the {self.path!r} root of the filesystem"
             raise ValueError(msg)
         return super()._join(path)
+
+    def open(self, path: str, *args: Any, **kwargs: Any) -> Any:
+        # fsspec's async wrapper of a sync filesystem has no file objects of its own:
+        # they drop what is written to them
+        fs = self.fs.sync_fs if isinstance(self.fs, AsyncFileSystemWrapper) else self.fs
+        return fs.open(self._join(path), *args, **kwargs)
