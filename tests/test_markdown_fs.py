@@ -65,3 +65,8 @@ def test_header_with_slashes() -> None:
     assert fs.info("G/Input%2FOutput")["type"] == "directory"
     assert fs.cat_file("G/Input%2FOutput/GET %2Fusers") == b"### GET /users\nlist"
     assert [p.name for p in fs.get_upath("G").iterdir()] == ["Input%2FOutput"]
+
+
+def test_code_block_that_starts_on_the_line_of_a_list_item() -> None:
+    fs = MarkdownFileSystem.from_content(b"- ```sh\n  # comment\n  ```\n\n# Usage\n")
+    assert fs.ls("", detail=False) == ["Usage"]

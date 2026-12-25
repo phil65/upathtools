@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import fsspec
 import pytest
 
+from upathtools import AsyncUPath
 from upathtools.filesystems import AsyncLocalFileSystem, LocalPath
 
 
@@ -206,3 +207,11 @@ async def test_glob_in_the_filesystem_root(tmp_path: Path, pattern: str) -> None
 async def test_find_in_the_filesystem_root_matches_fsspec() -> None:
     expected = fsspec.filesystem("file").find("/", maxdepth=1, withdirs=True)
     assert await AsyncLocalFileSystem()._find("/", maxdepth=1, withdirs=True) == sorted(expected)
+
+
+def test_path_objects_are_accepted(tmp_path: Path) -> None:
+    (tmp_path / "f").write_text("x")
+    fs = AsyncLocalFileSystem()
+    path = fs.get_upath((tmp_path / "f").as_posix())
+    assert fs.cat_file(path) == b"x"
+    assert fs.exists(AsyncUPath(path))
