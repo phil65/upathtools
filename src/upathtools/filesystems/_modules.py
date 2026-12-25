@@ -104,10 +104,28 @@ def _read_docstring(source: str) -> str | None:
             elif token.type not in (tokenize.COMMENT, tokenize.NL):
                 is_statement = token.type == tokenize.NEWLINE or token.string == ";"
                 doc = ast.literal_eval(" ".join(strings)) if strings and is_statement else None
-                return doc if isinstance(doc, str) else None
+                return _clean(doc) if isinstance(doc, str) else None
     except SyntaxError, ValueError:
         pass
     return None
+
+
+def _clean(doc: str) -> str:
+    """Remove the indentation like the compiler, so that an import doesn't change the text."""
+    first, *rest = doc.expandtabs().split("\n")
+    margin = min((len(line) - len(line.lstrip(" ")) for line in rest if line.strip(" ")), default=0)
+    return "\n".join([first.lstrip(" "), *(line[margin:] for line in rest)])
+
+
+def _namespace_folders(name: str, search_path: list[str]) -> list[str]:
+    """Get the folders of a namespace package, also those in a zip file."""
+    folders: list[str] = []
+    for path in search_path:
+        importer = pkgutil.get_importer(path)
+        spec = importer.find_spec(name) if importer else None
+        if spec and spec.loader is None:
+            folders += spec.submodule_search_locations or []
+    return folders
 
 
 def _find(name: str, search_path: list[str] | None) -> ModuleEntry | None:
@@ -120,10 +138,10 @@ def _find(name: str, search_path: list[str] | None) -> ModuleEntry | None:
         except (KeyError, ModuleNotFoundError) as e:
             # a namespace package, which needs its parent in sys.modules (KeyError until 3.14)
             entry = ModuleEntry(name)
-            folders = [os.path.join(p, name.rpartition(".")[2]) for p in search_path or []]  # noqa: PTH118
-            entry.search_path = [folder for folder in folders if os.path.isdir(folder)]  # noqa: PTH112
+            entry.search_path = _namespace_folders(name, search_path or [])
             if isinstance(e, KeyError) or entry.search_path:
                 return entry
+            continue
         except AttributeError, ImportError:
             continue
         except SyntaxError, ValueError:  # it exists: zipimport compiles modules here
