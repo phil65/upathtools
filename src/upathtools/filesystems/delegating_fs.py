@@ -13,6 +13,7 @@ For files where multiple filesystems match the extension (e.g., .json for
 both JSON Schema and OpenAPI), content probing determines the best match.
 """
 
+import contextlib
 import inspect
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast, overload
@@ -26,7 +27,7 @@ from upathtools.filesystems.base.filefilesystem import BaseAsyncFileFileSystem, 
 
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Generator, Sequence
 
     from fsspec.spec import AbstractFileSystem
 
@@ -162,6 +163,7 @@ class DelegatingFileSystem(AsyncFileSystem):
         self.target_options = target_options or {}
         # Cache for file filesystem instances
         self._fs_cache: dict[str, FileFS] = {}
+        self._changes = 0  # counts invalidations
         if auto_discover and not _FILE_FS_REGISTRY:
             _discover_file_filesystems()
 
@@ -198,6 +200,7 @@ class DelegatingFileSystem(AsyncFileSystem):
         if file_path in self._fs_cache:
             return self._fs_cache[file_path]
 
+        changes = self._changes
         ext = _get_extension(file_path)
         candidates: list[FileFSClass] = [
             c  # type: ignore[misc]
@@ -216,8 +219,7 @@ class DelegatingFileSystem(AsyncFileSystem):
             except AttributeError:
                 content = await self.fs._cat_file(file_path)
                 file_fs = fs_class.from_content(content)
-            self._fs_cache[file_path] = file_fs
-            return file_fs
+            return self._store(file_path, file_fs, changes)
 
         # Multiple candidates - need to probe content to find the best match
         content = await self.fs._cat_file(file_path)
@@ -242,8 +244,7 @@ class DelegatingFileSystem(AsyncFileSystem):
             file_fs = await matched_class.from_filesystem_async(file_path, self.fs)
         except AttributeError:
             file_fs = matched_class.from_content(content)
-        self._fs_cache[file_path] = file_fs
-        return file_fs
+        return self._store(file_path, file_fs, changes)
 
     def _should_delegate(self, path: str) -> bool:
         """Check if path should be delegated to a file filesystem."""
@@ -446,16 +447,16 @@ class DelegatingFileSystem(AsyncFileSystem):
         file_path, internal_path = self._parse_path(path)
         if internal_path is not None:
             raise NotImplementedError("Cannot write to internal paths in delegated filesystems")
-        self._invalidate(file_path)
-        await self.fs._pipe_file(file_path, value, **kwargs)
+        with self._changing(file_path):
+            await self.fs._pipe_file(file_path, value, **kwargs)
 
     async def _rm_file(self, path: str, **kwargs: Any) -> None:
         file_path, internal_path = self._parse_path(path)
         if internal_path is not None:
             msg = "Cannot remove internal paths in delegated filesystems"
             raise NotImplementedError(msg)
-        self._invalidate(file_path)
-        await self.fs._rm_file(file_path, **kwargs)
+        with self._changing(file_path):
+            await self.fs._rm_file(file_path, **kwargs)
 
     async def _rm(
         self, path: str, recursive: bool = False, maxdepth: int | None = None, **kwargs: Any
@@ -463,8 +464,8 @@ class DelegatingFileSystem(AsyncFileSystem):
         file_path, internal_path = self._parse_path(path)
         if internal_path is not None:
             raise NotImplementedError("Cannot remove internal paths in delegated filesystems")
-        self._invalidate(file_path)
-        await self.fs._rm(file_path, recursive=recursive, maxdepth=maxdepth, **kwargs)
+        with self._changing(file_path):
+            await self.fs._rm(file_path, recursive=recursive, maxdepth=maxdepth, **kwargs)
 
     async def _makedirs(self, path: str, exist_ok: bool = False, **kwargs: Any) -> None:
         file_path, internal_path = self._parse_path(path)
@@ -478,11 +479,27 @@ class DelegatingFileSystem(AsyncFileSystem):
         _, internal2 = self._parse_path(path2)
         if internal1 is not None or internal2 is not None:
             raise NotImplementedError("Cannot copy internal paths in delegated filesystems")
-        self._invalidate(path2)
-        await self.fs._cp_file(path1, path2, overwrite=overwrite, **kwargs)
+        with self._changing(path2):
+            await self.fs._cp_file(path1, path2, overwrite=overwrite, **kwargs)
+
+    @contextlib.contextmanager
+    def _changing(self, path: str) -> Generator[None]:
+        """Drop parsed views before and after an operation: others may read meanwhile."""
+        self._invalidate(path)
+        try:
+            yield
+        finally:
+            self._invalidate(path)
+
+    def _store(self, file_path: str, file_fs: FileFS, changes: int) -> FileFS:
+        """Cache a parsed view, unless files changed since `_changes` had the given value."""
+        if self._changes == changes:
+            self._fs_cache[file_path] = file_fs
+        return file_fs
 
     def _invalidate(self, path: str) -> None:
         """Drop parsed views of a file, or of every file below a directory."""
+        self._changes += 1
         prefix = path.rstrip("/") + "/"
         for cached in [p for p in self._fs_cache if p == path or p.startswith(prefix)]:
             self._fs_cache.pop(cached, None)
@@ -493,6 +510,7 @@ class DelegatingFileSystem(AsyncFileSystem):
         Args:
             path: Specific file path to clear, or None to clear all.
         """
+        self._changes += 1
         if path is None:
             self._fs_cache.clear()
         else:

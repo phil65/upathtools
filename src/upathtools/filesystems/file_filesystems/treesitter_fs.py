@@ -468,9 +468,7 @@ class TreeSitterFileSystem(BaseAsyncFileFileSystem[TreeSitterPath, TreeSitterInf
 
     def _get_node_text(self, node) -> str:
         """Get text content of a tree-sitter node."""
-        if not self._source:
-            return ""
-        return self._source[node.start_byte : node.end_byte]
+        return node.text.decode()  # the offsets of a node are for the encoded source
 
     def _get_node(self, path: str) -> CodeNode:
         """Get code node at path."""
