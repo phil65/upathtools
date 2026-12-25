@@ -5,7 +5,7 @@ from typing import IO, TYPE_CHECKING, Any, Self
 
 from upath.extensions import ProxyUPath
 
-from upathtools.filesystems.base.baseupath import ensure_different_files
+from upathtools.filesystems.base.baseupath import ensure_different_files, resolve_target
 from upathtools.filesystems.base.protocols import SupportsRmdir
 
 
@@ -221,13 +221,17 @@ class AsyncUPath(ProxyUPath):
                 **kwargs,
             )
 
+    def _async_target(self, target: JoinablePathLike) -> AsyncUPath:
+        if isinstance(target, AsyncUPath):
+            return target
+        return self._from_upath(resolve_target(self.__wrapped__, target))
+
     async def acopy(self, target: JoinablePathLike, **kwargs: Any) -> AsyncUPath:
-        """Asynchronously copy file to target location."""
-        target_path = (
-            self._from_upath(type(self.__wrapped__)(target))
-            if not isinstance(target, AsyncUPath)
-            else target
-        )
+        """Asynchronously copy file to target location.
+
+        A string without a protocol is a path on the same filesystem instance.
+        """
+        target_path = self._async_target(target)
 
         # Read source and write to target
         content = await self.aread_bytes()
@@ -236,12 +240,8 @@ class AsyncUPath(ProxyUPath):
         return target_path
 
     async def amove(self, target: JoinablePathLike) -> AsyncUPath:
-        """Asynchronously move file to target location."""
-        target_path = (
-            self._from_upath(type(self.__wrapped__)(target))
-            if not isinstance(target, AsyncUPath)
-            else target
-        )
+        """Asynchronously move file to target location, like `acopy`."""
+        target_path = self._async_target(target)
         await ensure_different_files(self, target_path)
         moved = await self.acopy(target_path)
         await self.aunlink()
