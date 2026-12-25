@@ -57,7 +57,12 @@ GIT_DIR = [
 
 def _git(*args: str, cwd: str | pathlib.Path) -> str:
     cmd = ["git", *args]
-    return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+    }
+    return subprocess.run(cmd, cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout
 
 
 @pytest.fixture
@@ -101,9 +106,6 @@ def fs(bare: pathlib.Path, git_config: pathlib.Path) -> Iterator[WikiFileSystem]
     with git_config.open("a") as f:
         f.write(f'[url "{bare.as_posix()}"]\ninsteadOf={fs.auth_url}\n')
     fs.ls("", detail=False)  # clones
-    # A local branch, so that writes can be pushed
-    _git("reset", "--soft", "origin/master", cwd=fs.temp_dir)
-    _git("checkout", "-B", "master", "--track", "origin/master", cwd=fs.temp_dir)
     yield fs
     fs.close()
 
@@ -290,3 +292,97 @@ def test_git_gets_the_token_for_github_only(
     name = subprocess.check_output(["git", "config", "user.name"], env=env, text=True)
     assert name.strip() == "caller"
     assert TOKEN not in os.environ.values()
+
+
+def test_fresh_instance_reads_and_removes_without_prior_ls(
+    bare: pathlib.Path, git_config: pathlib.Path
+) -> None:
+    """Regression test for #24: exists/isfile/info/cat_file/rm_file clone on first use."""
+    fs = WikiFileSystem("o", "r", token=TOKEN, skip_instance_cache=True)
+    with git_config.open("a") as f:
+        f.write(f'[url "{bare.as_posix()}"]\ninsteadOf={fs.auth_url}\n')
+    try:
+        assert fs.exists("Home.md")
+        assert fs.isfile("Home.md")
+        assert fs.isdir("sub")
+        assert fs.info("Home.md")["name"] == "Home.md"
+        assert fs.cat_file("Home.md") == b"home"
+    finally:
+        fs.close()
+
+    # Fresh instance calling cat_file first
+    fs2 = WikiFileSystem("o", "r", token=TOKEN, skip_instance_cache=True)
+    try:
+        assert fs2.cat_file("Home.md") == b"home"
+    finally:
+        fs2.close()
+
+    # Fresh instance calling info first
+    fs3 = WikiFileSystem("o", "r", token=TOKEN, skip_instance_cache=True)
+    try:
+        assert fs3.info("Home.md")["name"] == "Home.md"
+    finally:
+        fs3.close()
+
+    # Fresh instance calling rm_file first
+    fs4 = WikiFileSystem("o", "r", token=TOKEN, skip_instance_cache=True)
+    try:
+        fs4.rm_file("sub/Page.md")
+        assert "sub/Page.md" not in _git("ls-tree", "-r", "--name-only", "master", cwd=bare)
+    finally:
+        fs4.close()
+
+
+def test_fresh_clone_has_tracking_branch_for_writes_and_refresh(
+    bare: pathlib.Path, tmp_path: pathlib.Path, git_config: pathlib.Path
+) -> None:
+    """Regression test for #23: writes push cleanly and refresh() updates working tree."""
+    import fsspec.asyn
+
+    seed = tmp_path / "seed"
+    fs = WikiFileSystem("o", "r", token=TOKEN, pull_interval=0, skip_instance_cache=True)
+    with git_config.open("a") as f:
+        f.write(f'[url "{bare.as_posix()}"]\ninsteadOf={fs.auth_url}\n')
+    try:
+        fs.ls("", detail=False)
+        # HEAD resolves to a local tracking branch
+        branch = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=fs.temp_dir).strip()
+        assert branch == "master"
+
+        # Remote update is picked up on refresh()
+        (seed / "Home.md").write_text("v2")
+        _git("add", "-A", cwd=seed)
+        _git("commit", "-m", "v2", cwd=seed)
+        _git("push", str(bare), "HEAD:master", cwd=seed)
+        fsspec.asyn.sync(fs.loop, fs.refresh)
+        assert fs.cat_file("Home.md") == b"v2"
+
+        # Writing pushes cleanly to the bare repo
+        fs.pipe_file("Created.md", b"new content")
+        assert _git("show", "master:Created.md", cwd=bare) == "new content"
+
+        # Deleting pushes cleanly to the bare repo
+        fs.rm_file("Created.md")
+        assert "Created.md" not in _git("ls-tree", "--name-only", "master", cwd=bare).split()
+    finally:
+        fs.close()
+
+
+def test_failed_push_resets_local_clone(
+    bare: pathlib.Path, tmp_path: pathlib.Path, git_config: pathlib.Path
+) -> None:
+    """Regression test for #23: a failed push must not leave unpushed files in the clone."""
+    fs = WikiFileSystem("o", "r", token=TOKEN, skip_instance_cache=True)
+    with git_config.open("a") as f:
+        f.write(f'[url "{bare.as_posix()}"]\ninsteadOf={fs.auth_url}\n')
+    try:
+        fs.ls("", detail=False)
+        # Point origin to a broken URL so push fails after commit
+        _git(
+            "remote", "set-url", "--push", "origin", str(tmp_path / "missing.git"), cwd=fs.temp_dir
+        )
+        with pytest.raises(RuntimeError, match="Error pushing changes"):
+            fs.pipe_file("Unpushed.md", b"ghost")
+        assert not fs.exists("Unpushed.md")
+    finally:
+        fs.close()

@@ -133,13 +133,18 @@ class NotionFileSystem(BaseAsyncFileSystem[NotionPath, NotionInfo]):
 
     async def _rm(self, path: str, **kwargs: Any) -> None:
         """Remove (archive) a page and its children."""
-        page_id = await self._get_page_id_from_path(self._strip_protocol(path))
+        stripped = self._strip_protocol(path)
+        page_id = await self._get_page_id_from_path(stripped)
         if not page_id:
             msg = f"Path not found: {path}"
             raise FileNotFoundError(msg)
 
         await self.notion.pages.update(page_id=page_id, archived=True)
-        self._path_cache = {k: v for k, v in self._path_cache.items() if not k.startswith(path)}
+        norm = "/" + stripped.strip("/")
+        prefix = f"{norm}/"
+        self._path_cache = {
+            k: v for k, v in self._path_cache.items() if k != norm and not k.startswith(prefix)
+        }
 
     async def _rm_file(self, path: str, **kwargs: Any) -> None:
         """Remove a file (alias for rm)."""
@@ -149,17 +154,32 @@ class NotionFileSystem(BaseAsyncFileSystem[NotionPath, NotionInfo]):
         """Remove a directory (page that may contain other pages)."""
         await self._rm(path, **kwargs)
 
+    async def _list_block_children(self, block_id: str) -> list[dict[str, Any]]:
+        """List all child blocks of a Notion block/page, following pagination."""
+        blocks: list[dict[str, Any]] = []
+        cursor: str | None = None
+        while True:
+            kwargs: dict[str, Any] = {"block_id": block_id}
+            if cursor is not None:
+                kwargs["start_cursor"] = cursor
+            response = await self.notion.blocks.children.list(**kwargs)
+            blocks.extend(response.get("results", []))
+            if not response.get("has_more") or not response.get("next_cursor"):
+                break
+            cursor = response["next_cursor"]
+        return blocks
+
     async def _get_page_id_from_path(self, path: str) -> str | None:
-        """Convert a path to a Notion page ID."""
-        if path in self._path_cache:
-            return self._path_cache[path]
-
-        path = path.strip("/")
-
-        if not path:
+        """Convert a path to a Notion page ID by walking children from `parent_page_id`."""
+        stripped = path.strip("/")
+        if not stripped:
             return None
 
-        parts = path.split("/")
+        norm = "/" + stripped
+        if norm in self._path_cache:
+            return self._path_cache[norm]
+
+        parts = stripped.split("/")
         current_id = self.parent_page_id
         current_path = ""
 
@@ -171,21 +191,11 @@ class NotionFileSystem(BaseAsyncFileSystem[NotionPath, NotionInfo]):
                 continue
 
             found = False
-            _filter = {"property": "object", "value": "page"}
-            response = await self.notion.search(query=part, filter=_filter)
-            results = response.get("results", [])
-
-            for page in results:
-                page_title = (
-                    page
-                    .get("properties", {})
-                    .get("title", {})
-                    .get("title", [{}])[0]
-                    .get("text", {})
-                    .get("content", "")
-                )
-                if page_title == part:
-                    current_id = page["id"]
+            for block in await self._list_block_children(current_id):
+                if block.get("type") == "child_page" and (
+                    block.get("child_page", {}).get("title") == part
+                ):
+                    current_id = block["id"]
                     self._path_cache[current_path] = current_id
                     found = True
                     break
@@ -202,8 +212,7 @@ class NotionFileSystem(BaseAsyncFileSystem[NotionPath, NotionInfo]):
         path = self._strip_protocol(path)
 
         if not path or path == "/":
-            children = await self.notion.blocks.children.list(block_id=self.parent_page_id)
-            results = children.get("results", [])
+            results = await self._list_block_children(self.parent_page_id)
 
             if not results:
                 return []
@@ -214,8 +223,8 @@ class NotionFileSystem(BaseAsyncFileSystem[NotionPath, NotionInfo]):
                         name=self._get_block_title(result),
                         size=len(json.dumps(result)),
                         type=result["type"],
-                        created=result.get("created_time"),
-                        modified=result.get("last_edited_time"),
+                        created=result.get("created_time") or "",
+                        modified=result.get("last_edited_time") or "",
                     )
                     for result in results
                     if result["type"] == "child_page"
@@ -231,8 +240,7 @@ class NotionFileSystem(BaseAsyncFileSystem[NotionPath, NotionInfo]):
             msg = f"Path not found: {path}"
             raise FileNotFoundError(msg)
 
-        children = await self.notion.blocks.children.list(block_id=page_id)
-        results = children.get("results", [])
+        results = await self._list_block_children(page_id)
 
         if not results:
             return []
@@ -243,8 +251,8 @@ class NotionFileSystem(BaseAsyncFileSystem[NotionPath, NotionInfo]):
                     name=self._get_block_title(block),
                     size=len(json.dumps(block)),
                     type=block["type"],
-                    created=block.get("created_time"),
-                    modified=block.get("last_edited_time"),
+                    created=block.get("created_time") or "",
+                    modified=block.get("last_edited_time") or "",
                 )
                 for block in results
                 if block["type"] == "child_page"
@@ -311,8 +319,7 @@ class NotionFileSystem(BaseAsyncFileSystem[NotionPath, NotionInfo]):
 
     async def _read_page_content(self, page_id: str) -> str:
         """Read content from a Notion page."""
-        children = await self.notion.blocks.children.list(block_id=page_id)
-        blocks = children.get("results", [])
+        blocks = await self._list_block_children(page_id)
         content: list[str] = []
 
         for block in blocks:
@@ -331,25 +338,43 @@ class NotionFileSystem(BaseAsyncFileSystem[NotionPath, NotionInfo]):
 
     async def _write_page_content(self, path: str, content: str | bytes) -> None:
         """Write content to a Notion page."""
-        page_title = path.rsplit("/", maxsplit=1)[-1]
+        stripped = path.strip("/")
+        if not stripped:
+            msg = "Cannot write content to root path"
+            raise ValueError(msg)
+
+        norm_path = "/" + stripped
+        page_title = stripped.rsplit("/", maxsplit=1)[-1]
         properties = {"title": {"title": [{"text": {"content": page_title}}]}}
 
-        page_id = await self._get_page_id_from_path(path)
+        page_id = await self._get_page_id_from_path(norm_path)
+        target_parent_id: str | None = None
+        if not page_id:
+            if "/" in stripped:
+                parent_path = "/" + stripped.rsplit("/", maxsplit=1)[0]
+                target_parent_id = await self._get_page_id_from_path(parent_path)
+                if not target_parent_id:
+                    msg = f"Parent path not found: {parent_path}"
+                    raise FileNotFoundError(msg)
+            else:
+                target_parent_id = self.parent_page_id
 
         try:
             if page_id:
                 await self.notion.pages.update(page_id=page_id, properties=properties)
-                children = await self.notion.blocks.children.list(block_id=page_id)
-                for block in children.get("results", []):
+                for block in await self._list_block_children(page_id):
+                    if block.get("type") in ("child_page", "child_database"):
+                        continue
                     await self.notion.blocks.delete(block_id=block["id"])
             else:
+                assert target_parent_id is not None
                 response = await self.notion.pages.create(
-                    parent={"type": "page_id", "page_id": self.parent_page_id},
+                    parent={"type": "page_id", "page_id": target_parent_id},
                     properties=properties,
                 )
                 page_id = response["id"]
                 assert page_id
-                self._path_cache[path] = page_id
+                self._path_cache[norm_path] = page_id
 
             if isinstance(content, bytes):
                 content = content.decode("utf-8")
@@ -383,8 +408,7 @@ class NotionFileSystem(BaseAsyncFileSystem[NotionPath, NotionInfo]):
             return False
 
         # Check if page has child pages
-        children = await self.notion.blocks.children.list(block_id=page_id)
-        results = children.get("results", [])
+        results = await self._list_block_children(page_id)
         return any(block["type"] == "child_page" for block in results)
 
     async def _info(self, path: str, **kwargs: Any) -> NotionInfo:
