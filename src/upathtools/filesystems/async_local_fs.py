@@ -170,6 +170,13 @@ class AsyncLocalFileSystem(BaseAsyncFileSystem[LocalPath, LocalFileInfo], LocalF
         loop = get_running_loop()
         return await loop.run_in_executor(None, partial(LocalFileSystem.info, self, path, **kwargs))  # type: ignore[return-value]
 
+    async def _exists(self, path: str, **kwargs: Any) -> bool:
+        try:
+            await self._info(path, **kwargs)
+        except OSError, ValueError:  # also a name that isn't possible, such as `*` on Windows
+            return False
+        return True
+
     @overload
     async def _ls(
         self,
