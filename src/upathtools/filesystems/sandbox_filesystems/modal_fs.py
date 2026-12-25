@@ -258,6 +258,8 @@ class ModalFS(BaseAsyncFileSystem[ModalPath, ModalInfo]):
         """Remove an empty directory."""
         await self.set_session()
         sandbox = await self._get_sandbox()
+        if not (await self._stat(path)).is_dir():  # `remove` would delete it
+            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), path)
         with _translate_errors(path, "remove directory"):
             await sandbox.filesystem.remove.aio(path, recursive=False)
 

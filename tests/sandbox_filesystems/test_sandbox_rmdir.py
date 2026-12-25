@@ -9,11 +9,18 @@ import subprocess
 import sys
 from typing import Any
 
-from modal.sandbox._filesystem import _SandboxFilesystem
+from fsspec.implementations.local import LocalFileSystem
 import pytest
 from vercel.sandbox._internal.service import _REMOVE_SCRIPT
 
 from upathtools import AsyncUPath
+from upathtools.filesystems import (
+    FlatUnionFileSystem,
+    IsolatedMemoryFileSystem,
+    OverlayFileSystem,
+    UnionFileSystem,
+)
+from upathtools.filesystems.base import WrapperFileSystem
 from upathtools.filesystems.sandbox_filesystems import SRTFS, HopXFS, ModalFS, VercelFS
 
 
@@ -64,7 +71,11 @@ async def test_srt_rmdir_refuses_non_empty_and_removes_empty(
     assert not empty.exists()
 
 
+# On Windows, importing modal sets an event loop policy without subprocesses for all tests
+@pytest.mark.skipif(sys.platform == "win32", reason="modal changes the event loop policy")
 async def test_modal_rmdir_refuses_non_empty_and_removes_empty(tmp_path: pathlib.Path) -> None:
+    from modal.sandbox._filesystem import _SandboxFilesystem
+
     class _Proc:
         def __init__(self, rc: int, err: str = "") -> None:
             self.rc = rc
@@ -85,7 +96,7 @@ async def test_modal_rmdir_refuses_non_empty_and_removes_empty(tmp_path: pathlib
                 shutil.rmtree(target)
                 return _Proc(0)
             try:
-                target.rmdir()
+                target.rmdir() if target.is_dir() else target.unlink()
             except OSError:
                 payload = json.dumps({
                     "error_kind": "DirectoryNotEmpty",
@@ -103,8 +114,12 @@ async def test_modal_rmdir_refuses_non_empty_and_removes_empty(tmp_path: pathlib
         async def aio(self, path: str, **kw: Any) -> None:
             await _SandboxFilesystem.remove(sdk, path, **kw)
 
+    class _Stat:
+        async def aio(self, path: str) -> pathlib.Path:
+            return pathlib.Path(path)
+
     class _ModalSandbox:
-        filesystem = type("F", (), {"remove": _Remove()})()
+        filesystem = type("F", (), {"remove": _Remove(), "stat": _Stat()})()
 
         def terminate(self) -> None:
             pass
@@ -118,6 +133,12 @@ async def test_modal_rmdir_refuses_non_empty_and_removes_empty(tmp_path: pathlib
             await fs._rmdir(str(non_empty))
         assert exc_info.value.errno == errno.ENOTEMPTY
         assert (non_empty / "y" / "keep.txt").exists()
+
+        file = tmp_path / "modal_file.txt"
+        file.write_text("x")
+        with pytest.raises(NotADirectoryError):
+            await fs._rmdir(str(file))
+        assert file.exists()
 
         empty = tmp_path / "modal_empty"
         empty.mkdir()
@@ -226,3 +247,28 @@ async def test_async_upath_armdir_refuses_non_empty_local_dir(tmp_path: pathlib.
     with pytest.raises(OSError, match=r"(?i)not empty"):
         await path.armdir()
     assert (non_empty / "y" / "keep.txt").exists()
+
+
+@pytest.mark.parametrize("kind", ["union", "overlay", "flat", "mount"])
+@pytest.mark.parametrize("as_async", [True, False])
+async def test_armdir_of_combined_filesystems(
+    tmp_path: pathlib.Path, kind: str, as_async: bool
+) -> None:
+    (tmp_path / "empty").mkdir()
+    _make_tree(tmp_path, "full")
+    prefix = "m/" if kind == "union" else ""
+    if kind == "union":
+        fs = UnionFileSystem({"m": str(tmp_path)})
+    elif kind == "overlay":
+        fs = OverlayFileSystem([str(tmp_path)])
+    elif kind == "flat":
+        fs = FlatUnionFileSystem([str(tmp_path)])
+    else:
+        fs = WrapperFileSystem(IsolatedMemoryFileSystem())
+        fs.mount("/m", fs=LocalFileSystem(), root=str(tmp_path))
+        prefix, as_async = "/m/", True  # its paths have no `armdir` of their own
+    with pytest.raises(OSError, match=r"(?i)not empty"):
+        await fs.get_upath(f"{prefix}full", as_async=as_async).armdir()
+    assert (tmp_path / "full/y/keep.txt").exists()
+    await fs.get_upath(f"{prefix}empty", as_async=as_async).armdir()
+    assert not (tmp_path / "empty").exists()
