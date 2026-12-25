@@ -2,12 +2,16 @@
 
 from collections.abc import Mapping
 import logging
+import re
 from typing import TYPE_CHECKING, Any, Literal, overload
 
+from fsspec.implementations.local import LocalFileSystem
 from fsspec.spec import AbstractFileSystem
 
+from upathtools.async_helpers import sync_wrapper
 from upathtools.async_ops import is_loop_bound, to_async_fs
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
+from upathtools.filesystems.base.protocols import SupportsRmdir
 
 
 if TYPE_CHECKING:
@@ -25,6 +29,38 @@ class UnionInfo(FileInfo, total=False):
 
 
 logger = logging.getLogger(__name__)
+
+
+def _inner_path(fs: AbstractFileSystem, path: str) -> str:
+    """Path on a mounted filesystem: absolute if that is how the filesystem names its files."""
+    absolute = _has_absolute_paths(fs)
+    if not path:
+        return "/" if absolute else fs.root_marker
+    if not absolute or path.startswith("/"):
+        return path
+    if isinstance(fs, LocalFileSystem) and re.match("[A-Za-z]:", path):  # a Windows drive
+        return path
+    return f"/{path}"
+
+
+def _has_absolute_paths(fs: AbstractFileSystem) -> bool:
+    """Whether the root marker is `/`, of the filesystem that gets the paths in the end."""
+    from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
+
+    from upathtools.filesystems.auto_expand_fs import AutoExpandFS
+    from upathtools.filesystems.base import WrapperFileSystem
+    from upathtools.filesystems.combining_filesystems.overlay_fs import OverlayFileSystem
+    from upathtools.filesystems.delegating_fs import DelegatingFileSystem
+
+    match fs:
+        case AsyncFileSystemWrapper():
+            return _has_absolute_paths(fs.sync_fs)
+        case WrapperFileSystem() | DelegatingFileSystem() | AutoExpandFS():
+            return _has_absolute_paths(fs.fs)
+        case OverlayFileSystem():
+            return all(_has_absolute_paths(layer) for layer in fs.layers)
+        case _:
+            return fs.root_marker == "/"
 
 
 class UnionPath(BaseUPath[UnionInfo]):
@@ -142,6 +178,21 @@ class UnionFileSystem(BaseAsyncFileSystem[UnionPath, UnionInfo]):
 
         return {"filesystems": filesystem_paths} if filesystem_paths else {}
 
+    @overload
+    @classmethod
+    def _strip_protocol(cls, path: str) -> str: ...
+
+    @overload
+    @classmethod
+    def _strip_protocol(cls, path: list[str]) -> list[str]: ...
+
+    @classmethod
+    def _strip_protocol(cls, path: str | list[str]) -> str | list[str]:
+        """Remove the protocol and the leading slash: the form of the names in listings."""
+        if isinstance(path, list):
+            return [cls._strip_protocol(p) for p in path]
+        return super()._strip_protocol(path).lstrip("/") or cls.root_marker
+
     def _get_fs_and_path(self, path: str) -> tuple[AsyncFileSystem, str]:
         """Get filesystem and normalized path from a union path.
 
@@ -174,7 +225,7 @@ class UnionFileSystem(BaseAsyncFileSystem[UnionPath, UnionInfo]):
             raise ValueError(msg)
 
         fs = self.filesystems[mount_point]
-        return fs, rest or fs.root_marker
+        return fs, _inner_path(fs, rest)
 
     def _get_mount_point(self, fs: AsyncFileSystem) -> str:
         """Get mount point name for a filesystem."""
@@ -319,6 +370,23 @@ class UnionFileSystem(BaseAsyncFileSystem[UnionPath, UnionInfo]):
             return
         await fs._makedirs(inner_path, exist_ok=exist_ok)
 
+    async def _mkdir(self, path: str, create_parents: bool = True, **kwargs: Any) -> None:
+        """Create a directory."""
+        fs, inner_path = self._get_fs_and_path(path)
+        if fs is self:
+            raise FileExistsError(path)
+        await fs._mkdir(inner_path, create_parents=create_parents, **kwargs)
+
+    async def _rmdir(self, path: str, **kwargs: Any) -> None:
+        """Remove an empty directory."""
+        fs, inner_path = self._get_fs_and_path(path)
+        if fs is self or not isinstance(fs, SupportsRmdir):
+            msg = f"{type(fs).__name__} does not support rmdir"
+            raise NotImplementedError(msg)
+        await fs._rmdir(inner_path, **kwargs)
+
+    rmdir = sync_wrapper(_rmdir)
+
     async def _rm_file(self, path: str, **kwargs: Any) -> None:
         """Remove a file."""
         logger.debug("Removing file: %s", path)
@@ -350,6 +418,13 @@ class UnionFileSystem(BaseAsyncFileSystem[UnionPath, UnionInfo]):
         # Cross-filesystem copy via streaming
         content = await fs1._cat_file(inner_path1)
         await fs2._pipe_file(inner_path2, content)
+
+    async def _get_file(self, rpath: str, lpath: str, **kwargs: Any) -> None:
+        """Download a file."""
+        fs, inner_path = self._get_fs_and_path(rpath)
+        if fs is self:
+            raise IsADirectoryError(rpath)
+        await fs._get_file(inner_path, lpath, **kwargs)
 
     def register(
         self, name: str, filesystem: AbstractFileSystem | JoinablePathLike, *, replace: bool = False
