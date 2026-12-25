@@ -1,5 +1,8 @@
 """Regression tests for AsyncBufferedFile, aiterdir/aglob binding, and HTTP AsyncStreamFile."""
 
+import asyncio
+from typing import Any
+
 import httpx2
 import pytest
 
@@ -93,6 +96,40 @@ async def test_open_async_wb_and_ab_create_new_file() -> None:
     f = await fs.open_async("m/new_a", "ab")
     await f.close()
     assert mem.cat_file("/new_a") == b""
+
+
+@pytest.mark.parametrize("mode", ["ab", "a+b"])
+async def test_append_writes_to_the_end_after_seek(mode: str) -> None:
+    mem = IsolatedMemoryFileSystem()
+    mem.pipe_file("/f", b"hello")
+    async with await UnionFileSystem({"m": mem}).open_async("m/f", mode) as f:
+        f.seek(0)
+        await f.write(b"!")
+        f.seek(1)
+        await f.write(b"?")
+    assert mem.cat_file("/f") == b"hello!?"
+
+
+async def test_write_during_flush_is_stored(monkeypatch: pytest.MonkeyPatch) -> None:
+    mem = IsolatedMemoryFileSystem()
+    fs = UnionFileSystem({"m": mem})
+    started, go_on = asyncio.Event(), asyncio.Event()
+    upload = fs._pipe_file
+
+    async def slow_upload(*args: Any, **kwargs: Any) -> None:
+        started.set()
+        await go_on.wait()
+        await upload(*args, **kwargs)
+
+    monkeypatch.setattr(fs, "_pipe_file", slow_upload)
+    async with await fs.open_async("m/f", "wb") as f:
+        await f.write(b"one")
+        flush = asyncio.create_task(f.flush())
+        await started.wait()
+        await f.write(b" two")
+        go_on.set()
+        await flush
+    assert mem.cat_file("/f") == b"one two"
 
 
 # --- Issue #22: aiterdir / aglob preserve bound filesystem instance ---
@@ -218,3 +255,27 @@ async def test_http_async_stream_file_copy_loop_terminates() -> None:
             assert passes < len(payload)
         assert bytes(out) == payload
         assert passes == 1
+
+
+@pytest.mark.parametrize("size", [4, -1])
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_http_async_stream_file_interrupted_read_is_not_eof(
+    size: int, cancelled: bool
+) -> None:
+    """Reading on after a broken connection or a timeout must not look like the end."""
+
+    class Broken(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"0123"
+            if cancelled:
+                await asyncio.sleep(60)
+            raise httpx2.ReadError("connection lost")
+
+    transport = httpx2.MockTransport(lambda req: httpx2.Response(200, stream=Broken()))
+    fs = HTTPFileSystem(asynchronous=True, client_kwargs={"transport": transport})
+    async with await fs.open_async("http://example.invalid/f", "rb", size=100) as f:
+        assert await f.read(4) == b"0123"
+        with pytest.raises(TimeoutError if cancelled else httpx2.ReadError):
+            await asyncio.wait_for(f.read(size), 0.05)
+        with pytest.raises(OSError if cancelled else httpx2.ReadError):
+            await f.read(size)
