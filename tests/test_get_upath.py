@@ -15,7 +15,8 @@ def test_get_upath_in_fresh_process():
 
         path = PackageFileSystem("upathtools").get_upath("helpers")
         assert type(path).__name__ == "PackagePath", type(path)
-        assert MarkdownFileSystem("README.md").get_upath("x").protocol == "md"
+        for _ in range(2):  # the protocol isn't the name of the entry point
+            assert MarkdownFileSystem("README.md").get_upath("x").protocol == "md"
     """)
     result = subprocess.run(
         [sys.executable, "-W", "ignore", "-c", code], capture_output=True, text=True, check=False
