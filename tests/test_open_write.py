@@ -135,7 +135,7 @@ def test_exclusive_create(case: Case) -> None:
 def test_upath() -> None:
     union = UnionFileSystem({"m": _memory()})
     path = union.get_upath("/m/a.txt")
-    path.write_text("ü")
+    path.write_text("ü", encoding="utf-8")
     assert union.cat_file("/m/a.txt") == "ü".encode()
     path.write_bytes(b"\x00\r\n")
     assert path.read_bytes() == b"\x00\r\n"
