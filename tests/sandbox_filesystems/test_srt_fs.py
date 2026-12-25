@@ -206,6 +206,30 @@ async def test_unfinished_command_is_killed(tmp_path: Path, cancel: bool) -> Non
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
 @pytest.mark.usefixtures("fake_srt")
+async def test_timeout_with_a_process_that_left_the_group(tmp_path: Path) -> None:
+    """It can't be killed with the command, and still has the output open."""
+    pid_file = tmp_path / "pid"
+    script = tmp_path / "daemon.py"
+    script.write_text(
+        "import os, pathlib, sys, time\n"
+        "os.setsid()\n"
+        "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n"
+        "time.sleep(600)\n"
+    )
+    fs = SRTFS(timeout=3, asynchronous=True, skip_instance_cache=True)
+    command = f"'{sys.executable}' '{script}' '{pid_file}' & sleep 600"
+    try:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(30) as limit:
+                await fs._run_command(command)
+        assert not limit.expired()
+    finally:
+        if pid_file.exists():
+            os.kill(int(pid_file.read_text()), signal.SIGKILL)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
+@pytest.mark.usefixtures("fake_srt")
 def test_finished_command() -> None:
     fs = SRTFS(timeout=30, skip_instance_cache=True)
     result = sync(fs.loop, fs._run_command, "echo out; echo err >&2; exit 3")

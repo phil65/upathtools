@@ -72,6 +72,9 @@ def write_srt_settings(settings: dict[str, Any]) -> Path:
     return Path(name)
 
 
+_KILL_TIMEOUT = 1.0  # seconds until a killed command counts as finished
+
+
 def _kill(proc: asyncio.subprocess.Process) -> None:
     """Kill the shell with all processes below it (srt and the command)."""
     with contextlib.suppress(ProcessLookupError):
@@ -190,7 +193,9 @@ class SRTFS(BaseAsyncFileSystem[SRTPath, SRTInfo]):
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=self._timeout)
         except BaseException:  # a timeout or a cancelled task: the command must not go on
             _kill(proc)
-            await proc.wait()
+            # Also waits for the output, which a process outside of the group can keep open
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(proc.wait(), timeout=_KILL_TIMEOUT)
             raise
         return (
             stdout.decode() if stdout else "",
