@@ -30,6 +30,22 @@ def test_inline_code_is_no_fence() -> None:
     assert _sections(fs, "/") == ["A", "B", "C", "D"]
 
 
+@pytest.mark.parametrize(
+    "block",
+    [
+        "    ```sh\n    # a\n   ```",
+        "\t```sh\n\t# a\n\t```",
+        "    ```sh\n    # a\n```",
+        "    ~~~\n    # a\n    ```\n  ~~~",
+        "    ```sh\n    # never closed\n",
+        "```md\n    ```\n# a\n```",  # indented too far to close it
+    ],
+)
+def test_code_blocks_in_lists(block: str) -> None:
+    fs = _fs(f"# A\n1. x\n{block}\n## B\n```\n# a\n```\n## C\ntext")
+    assert _sections(fs, "A") == ["B", "C"]
+
+
 def test_repeated_headers() -> None:
     text = (
         "# G\n## Usage\n### Example\nfirst\n## Usage\nsecond\n## Usage (2)\nthird\n# G2\n## Usage"
