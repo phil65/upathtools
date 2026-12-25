@@ -7,6 +7,7 @@ import io
 import logging
 import os
 import re
+import sys
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
 import weakref
 
@@ -457,6 +458,8 @@ class HTTPFileSystem(BaseAsyncFileSystem[HttpPath, HttpInfo]):
         size: int | None = None,
         **kwargs: Any,
     ) -> AsyncStreamFile:
+        for key in ("buffering", "encoding", "errors", "newline"):
+            kwargs.pop(key, None)
         session = await self.set_session()
         if size is None:
             with contextlib.suppress(FileNotFoundError):
@@ -464,6 +467,7 @@ class HTTPFileSystem(BaseAsyncFileSystem[HttpPath, HttpInfo]):
         return AsyncStreamFile(
             self,
             path,
+            mode=mode,
             loop=self.loop,
             session=session,
             size=size,
@@ -889,30 +893,94 @@ class AsyncStreamFile(AbstractAsyncStreamedFile):
         self.url = url
         self.session = session
         self.r: httpx2.Response | None = None
+        self._stream_cm: Any = None
+        self._stream: AsyncIterator[bytes] | None = None
+        self._content_buffer = b""
+        self._eof = False
         if mode != "rb":
             msg = "Write mode not supported"
             raise ValueError(msg)
 
         self.details = {"name": url, "size": None}
-        self.kwargs = kwargs
         super().__init__(fs=fs, path=url, mode=mode, cache_type="none")
+        self._request_kwargs = kwargs
         self.size = size
 
-    async def read(self, length: int = -1) -> bytes:
+    async def read(self, length: int | None = -1) -> bytes:
+        if self.closed:
+            msg = "I/O operation on closed file."
+            raise ValueError(msg)
+        num = -1 if length is None else int(length)
+        if num == 0:
+            return b""
+        if self._eof and not self._content_buffer:
+            return b""
         assert self.session
         if self.r is None:
-            r = await self.session.get(str(self.fs.encode_url(self.url)), **self.kwargs)
-            self.fs._raise_not_found_for_status(r, self.url)
+            cm = self.session.stream(
+                "GET",
+                str(self.fs.encode_url(self.url)),
+                **self._request_kwargs,
+            )
+            r = await cm.__aenter__()
+            try:
+                self.fs._raise_not_found_for_status(r, self.url)
+            except BaseException:
+                await cm.__aexit__(*sys.exc_info())
+                raise
+            self._stream_cm = cm
             self.r = r
+            self._stream = r.aiter_bytes()
 
-        chunk = await self.r.aread()  # (num)
-        self.loc += len(chunk)
-        return chunk
+        if num < 0:
+            chunks = [self._content_buffer]
+            assert self._stream is not None
+            async for chunk in self._stream:
+                chunks.append(chunk)  # noqa: PERF401
+            self._content_buffer = b""
+            self._eof = True
+            data = b"".join(chunks)
+            self.loc += len(data)
+            return data
+
+        if len(self._content_buffer) >= num:
+            data = self._content_buffer[:num]
+            self._content_buffer = self._content_buffer[num:]
+            self.loc += len(data)
+            return data
+
+        result = [self._content_buffer]
+        bytes_needed = num - len(self._content_buffer)
+        assert self._stream is not None
+        try:
+            while bytes_needed > 0:
+                chunk = await self._stream.__anext__()
+                result.append(chunk)
+                bytes_needed -= len(chunk)
+        except StopAsyncIteration:
+            self._eof = True
+
+        data = b"".join(result)
+        if len(data) <= num:
+            self._content_buffer = b""
+            self.loc += len(data)
+            return data
+
+        self._content_buffer = data[num:]
+        self.loc += num
+        return data[:num]
 
     async def close(self) -> None:
-        if self.r is not None:
+        if self._stream_cm is not None:
+            cm = self._stream_cm
+            self._stream_cm = None
+            self.r = None
+            self._stream = None
+            await cm.__aexit__(None, None, None)
+        elif self.r is not None:
             await self.r.aclose()
             self.r = None
+            self._stream = None
         await super().close()
 
 
