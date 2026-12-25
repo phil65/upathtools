@@ -104,9 +104,9 @@ def test_openapi_fs_info_section(spec_file):
 
     # List info fields
     info_fields = fs.ls("/info", detail=False)
-    assert "title" in info_fields
-    assert "version" in info_fields
-    assert "description" in info_fields
+    assert "info/title" in info_fields
+    assert "info/version" in info_fields
+    assert "info/description" in info_fields
 
     # Get info content
     info_content = fs.cat("/info").decode()
@@ -121,17 +121,17 @@ def test_openapi_fs_paths_listing(spec_file):
 
     # List all paths
     paths = fs.ls("/paths", detail=False)
-    assert "/users" in paths
-    assert "/users/{id}" in paths
+    assert "paths/users" in paths
+    assert "paths/users/{id}" in paths
 
     # List operations for /users
     operations = fs.ls("/paths/users", detail=False)
-    assert "GET" in operations
-    assert "POST" in operations
+    assert "paths/users/GET" in operations
+    assert "paths/users/POST" in operations
 
     # Get detailed operation info
     detailed_ops = fs.ls("/paths/users", detail=True)
-    get_op = next(op for op in detailed_ops if op.get("name") == "GET")
+    get_op = next(op for op in detailed_ops if op.get("name") == "paths/users/GET")
     assert get_op.get("summary") == "List users"
     assert get_op.get("operation_id") == "listUsers"
 
@@ -142,10 +142,10 @@ def test_openapi_fs_operation_details(spec_file):
 
     # List operation sections
     sections = fs.ls("/paths/users/{id}/GET", detail=False)
-    assert "parameters" in sections
-    assert "responses" in sections
-    assert "__curl__" in sections
-    assert "__summary__" in sections
+    assert "paths/users/{id}/GET/parameters" in sections
+    assert "paths/users/{id}/GET/responses" in sections
+    assert "paths/users/{id}/GET/__curl__" in sections
+    assert "paths/users/{id}/GET/__summary__" in sections
 
     # Get operation summary
     summary = fs.cat("/paths/users/{id}/GET/__summary__").decode()
@@ -166,11 +166,11 @@ def test_openapi_fs_components(spec_file):
 
     # List component types
     component_types = fs.ls("/components", detail=False)
-    assert "schemas" in component_types
+    assert "components/schemas" in component_types
 
     # List schemas
     schemas = fs.ls("/components/schemas", detail=False)
-    assert "User" in schemas
+    assert "components/schemas/User" in schemas
 
     # Get schema content
     user_schema = fs.cat("/components/schemas/User").decode()
@@ -204,14 +204,16 @@ def test_openapi_fs_info_method(spec_file):
     # Root info
     root_info = fs.info("/")
     assert root_info["name"] == "Test API"
-    assert root_info["type"] == "openapi_spec"
+    assert root_info["type"] == "directory"
+    assert root_info.get("entry_kind") == "openapi_spec"
     assert root_info.get("version") == "3.0.1"
     assert root_info.get("paths_count") == 2  # noqa: PLR2004
 
     # Path info
     path_info = fs.info("/paths/users")
-    assert path_info["name"] == "/users"
-    assert path_info["type"] == "api_path"
+    assert path_info["name"] == "paths/users"
+    assert path_info["type"] == "directory"
+    assert path_info.get("entry_kind") == "api_path"
     assert "GET" in path_info.get("operations", [])
     assert "POST" in path_info.get("operations", [])
 
@@ -258,7 +260,7 @@ def test_openapi_fs_remote_spec():
 
         # Basic connectivity test
         root_info = fs.info("/")
-        assert root_info["type"] == "openapi_spec"
+        assert root_info["type"] == "directory"
 
         # Test that we can list paths
         paths = fs.ls("/paths", detail=False)

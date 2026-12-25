@@ -504,11 +504,12 @@ class TreeSitterFileSystem(BaseAsyncFileFileSystem[TreeSitterPath, TreeSitterInf
     ) -> Sequence[str | TreeSitterInfo]:
         """List code entities at path."""
         node = self._get_node(path)
+        parent = self._strip_protocol(path).strip("/")
 
         if not detail:
-            return list(node.children)
+            return self._with_parent(parent, list(node.children))
 
-        return [
+        entries = [
             TreeSitterInfo(
                 name=name,
                 size=child.get_size(),
@@ -522,6 +523,7 @@ class TreeSitterFileSystem(BaseAsyncFileFileSystem[TreeSitterPath, TreeSitterInf
             )
             for name, child in node.children.items()
         ]
+        return self._with_parent(parent, entries)
 
     async def _cat_file(
         self, path: str, start: int | None = None, end: int | None = None, **kwargs: Any
@@ -552,7 +554,7 @@ class TreeSitterFileSystem(BaseAsyncFileFileSystem[TreeSitterPath, TreeSitterInf
     async def _info(self, path: str, **kwargs: Any) -> TreeSitterInfo:
         """Get info about a code entity."""
         node = self._get_node(path)
-        name = "root" if not path or path == "/" else path.rsplit("/", maxsplit=1)[-1]
+        name = self._strip_protocol(path).strip("/") or "root"
 
         return TreeSitterInfo(
             name=name,

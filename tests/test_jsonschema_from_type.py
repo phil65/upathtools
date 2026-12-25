@@ -49,14 +49,14 @@ def test_from_type_with_pydantic_model():
 
     # Test properties listing
     fields = fs.ls("/properties", detail=False)
-    assert "id" in fields
-    assert "name" in fields
-    assert "email" in fields
-    assert "age" in fields
+    assert "properties/id" in fields
+    assert "properties/name" in fields
+    assert "properties/email" in fields
+    assert "properties/age" in fields
 
     # Test detailed listing
     detailed = fs.ls("/properties", detail=True)
-    id_field = next(f for f in detailed if f["name"] == "id")
+    id_field = next(f for f in detailed if f["name"] == "properties/id")
     assert id_field.get("schema_type") == "integer"
 
     # Test schema access
@@ -71,10 +71,10 @@ def test_from_type_with_dataclass():
     fs = JsonSchemaFileSystem.from_type(DataUser)
     # Test properties listing
     fields = fs.ls("/properties", detail=False)
-    assert "id" in fields
-    assert "name" in fields
-    assert "email" in fields
-    assert "age" in fields
+    assert "properties/id" in fields
+    assert "properties/name" in fields
+    assert "properties/email" in fields
+    assert "properties/age" in fields
     # Test field schema access
     id_schema = fs.cat("/properties/id/__schema__").decode()
     id_data = json.loads(id_schema)
@@ -87,10 +87,10 @@ def test_from_type_with_typeddict():
 
     # Test properties listing
     fields = fs.ls("/properties", detail=False)
-    assert "id" in fields
-    assert "name" in fields
-    assert "email" in fields
-    assert "age" in fields
+    assert "properties/id" in fields
+    assert "properties/name" in fields
+    assert "properties/email" in fields
+    assert "properties/age" in fields
 
     # Test field schema access
     id_schema = fs.cat("/properties/id/__schema__").decode()
@@ -128,8 +128,8 @@ def test_from_type_string_import():
     fs = JsonSchemaFileSystem.from_type("tests.test_jsonschema_from_type.User")
 
     fields = fs.ls("/properties", detail=False)
-    assert "id" in fields
-    assert "name" in fields
+    assert "properties/id" in fields
+    assert "properties/name" in fields
 
 
 def test_from_type_isdir():
@@ -190,12 +190,12 @@ def test_from_type_with_nested_model_resolve_refs():
 
     # Navigate into array items - should resolve the $ref
     items_contents = fs.ls("/properties/addresses/items", detail=False)
-    assert "properties" in items_contents
+    assert "properties/addresses/items/properties" in items_contents
 
     # Should be able to see Address fields through the resolved ref
     address_fields = fs.ls("/properties/addresses/items/properties", detail=False)
-    assert "street" in address_fields
-    assert "city" in address_fields
+    assert "properties/addresses/items/properties/street" in address_fields
+    assert "properties/addresses/items/properties/city" in address_fields
 
 
 def test_from_type_with_nested_model_no_resolve():
@@ -205,7 +205,7 @@ def test_from_type_with_nested_model_no_resolve():
     # Without resolution, items just shows __schema__
     items_contents = fs.ls("/properties/addresses/items", detail=False)
     # The $ref is not resolved, so no properties are shown directly
-    assert "properties" not in items_contents
+    assert items_contents == ["properties/addresses/items/__schema__"]
 
 
 def test_from_type_defs_access():
@@ -214,12 +214,12 @@ def test_from_type_defs_access():
 
     # $defs should contain Address
     defs = fs.ls("/$defs", detail=False)
-    assert "Address" in defs
+    assert "$defs/Address" in defs
 
     # Can browse Address definition directly
     address_props = fs.ls("/$defs/Address/properties", detail=False)
-    assert "street" in address_props
-    assert "city" in address_props
+    assert "$defs/Address/properties/street" in address_props
+    assert "$defs/Address/properties/city" in address_props
 
 
 if __name__ == "__main__":

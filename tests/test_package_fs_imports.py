@@ -58,16 +58,21 @@ def test_nothing_is_imported(fs: tuple[AbstractFileSystem, str], location: Path)
     filesystem, root = fs
     entries = {info["name"]: info for info in filesystem.ls(root)}
     names = ["__main__", "broken", "bytes_doc", "invalid", "no_doc", "sub"]
-    assert sorted(entries) == sorted(filesystem.ls(root, detail=False)) == names
+    assert (
+        sorted(entries)
+        == sorted(filesystem.ls(root, detail=False))
+        == [root + name for name in names]
+    )
+    entries = {name.removeprefix(root): info for name, info in entries.items()}
     docs = {name: info["doc"] for name, info in entries.items() if info["doc"]}
     assert docs == {"__main__": "Runs.", "broken": "Two parts", "sub": "Runs."}
-    assert [name for name, info in entries.items() if info["type"] == "package"] == ["sub"]
-    assert filesystem.ls(f"{root}sub", detail=False) == ["deep"]
+    assert [name for name, info in entries.items() if info["type"] == "directory"] == ["sub"]
+    assert filesystem.ls(f"{root}sub", detail=False) == [f"{root}sub/deep"]
     for name, info in entries.items():
         assert filesystem.info(root + name) == info
         assert filesystem.isdir(root + name) == (name == "sub")
     assert not filesystem.exists(f"{root}missing/module")
-    assert "broken" in filesystem.find(root)
+    assert {f"{root}broken", f"{root}sub/deep"} <= set(filesystem.find(root))
     if location.is_dir():
         file = location / "never_imported/broken.py"
         assert entries["broken"]["mtime"] == file.stat().st_mtime
@@ -102,11 +107,11 @@ def test_modules_that_only_exist_after_an_import(
         importlib.import_module("dynamic_pkg")
         assert fs.ls("", detail=False) == ["plugin"]
         assert fs.info("plugin")["doc"] == "Plugin."
-        assert fs.info("virtual")["type"] == "module"
+        assert fs.info("virtual")["type"] == "file"
     finally:
         for name in [n for n in sys.modules if n.startswith("dynamic_pkg")]:
             del sys.modules[name]
-    assert DistributionFileSystem().info("os/path")["type"] == "module"
+    assert DistributionFileSystem().info("os/path")["type"] == "file"
 
 
 def test_namespace_packages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -114,7 +119,7 @@ def test_namespace_packages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     (tmp_path / "space/inner/deeper/leaf.py").write_text('"""Leaf."""\n')
     monkeypatch.syspath_prepend(tmp_path)
     fs = PackageFileSystem("space")
-    assert fs.ls("inner/deeper", detail=False) == ["leaf"]
+    assert fs.ls("inner/deeper", detail=False) == ["inner/deeper/leaf"]
     assert fs.info("inner/deeper/leaf")["doc"] == "Leaf."
     assert fs.isdir("inner")
     assert not fs.exists("inner/missing")

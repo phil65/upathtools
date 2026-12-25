@@ -281,11 +281,12 @@ class MarkdownFileSystem(BaseAsyncFileFileSystem[MarkdownPath, MarkdownInfo]):
     ) -> Sequence[str | MarkdownInfo]:
         """List contents of a path."""
         node = self._get_node(path)
+        parent = self._strip_protocol(path).strip("/")
 
         if not detail:
-            return list(node.children)
+            return self._with_parent(parent, list(node.children))
 
-        return [
+        entries = [
             MarkdownInfo(
                 name=name,
                 size=child.get_size(),
@@ -294,6 +295,7 @@ class MarkdownFileSystem(BaseAsyncFileFileSystem[MarkdownPath, MarkdownInfo]):
             )
             for name, child in node.children.items()
         ]
+        return self._with_parent(parent, entries)
 
     async def _cat_file(
         self, path: str, start: int | None = None, end: int | None = None, **kwargs: Any
@@ -324,7 +326,7 @@ class MarkdownFileSystem(BaseAsyncFileFileSystem[MarkdownPath, MarkdownInfo]):
     async def _info(self, path: str, **kwargs: Any) -> MarkdownInfo:
         """Get info about a path."""
         node = self._get_node(path)
-        name = "root" if not path or path == "/" else path.rsplit("/", maxsplit=1)[-1]
+        name = self._strip_protocol(path).strip("/") or "root"
 
         return MarkdownInfo(
             name=name,

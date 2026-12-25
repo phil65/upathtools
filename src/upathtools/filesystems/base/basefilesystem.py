@@ -420,6 +420,30 @@ class BaseAsyncFileSystem[TPath: UPath, TInfoDict: Mapping[str, Any] = dict[str,
             return names
         return {name: out[name] for name in names}
 
+    @overload
+    def _with_parent(self, parent: str, entries: list[TInfoDict]) -> list[TInfoDict]: ...
+
+    @overload
+    def _with_parent(self, parent: str, entries: list[str]) -> list[str]: ...
+
+    def _with_parent(
+        self, parent: str, entries: list[TInfoDict] | list[str]
+    ) -> list[TInfoDict] | list[str]:
+        """Turn the bare names of a listing into full paths, which fsspec expects.
+
+        Args:
+            parent: Normalized path of the listed directory (empty for the root)
+            entries: Names or info dicts of the entries
+        """
+        prefix = f"{parent}/" if parent else ""
+        result: list[Any] = [
+            f"{prefix}{entry}"
+            if isinstance(entry, str)
+            else {**entry, "name": f"{prefix}{entry['name']}"}
+            for entry in entries
+        ]
+        return result
+
     async def _grep(
         self,
         path: str,

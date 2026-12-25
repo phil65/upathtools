@@ -17,7 +17,8 @@ class PackageInfo(TypedDict, total=False):
     """Info dict for package filesystem paths."""
 
     name: str
-    type: Literal["package", "module"]
+    type: Literal["directory", "file"]
+    entry_kind: Literal["package", "module"]
     size: int
     mtime: float | None
     doc: str | None
@@ -27,7 +28,8 @@ def _get_info(name: str, entry: ModuleEntry) -> PackageInfo:
     """Create the info dict for a module."""
     return PackageInfo(
         name=name,
-        type="package" if entry.is_package else "module",
+        type="directory" if entry.is_package else "file",
+        entry_kind="package" if entry.is_package else "module",
         size=0 if entry.is_package else entry.size,
         mtime=entry.mtime,
         doc=entry.doc,
@@ -96,15 +98,18 @@ class PackageFileSystem(BaseAsyncFileSystem[PackagePath, PackageInfo]):
         self, path: str, detail: bool = True, **kwargs: Any
     ) -> Sequence[str | PackageInfo]:
         """List contents of a path within the package."""
-        submodules = self._find_entry(path.removesuffix(".py")).submodules()
+        path = path.removesuffix(".py")
+        submodules = self._find_entry(path).submodules()
+        parent = self._strip_protocol(path).strip("/").replace(".", "/")
         if not detail:
-            return [name for name, _ in submodules]
-        return [_get_info(name, entry) for name, entry in submodules]
+            return self._with_parent(parent, [name for name, _ in submodules])
+        return self._with_parent(parent, [_get_info(name, entry) for name, entry in submodules])
 
     async def _info(self, path: str, **kwargs: Any) -> PackageInfo:
         """Get info about a path."""
         entry = self._find_entry(path)
-        return _get_info(entry.name.rsplit(".", 1)[-1], entry)
+        name = entry.name.removeprefix(self.package).strip(".").replace(".", "/")
+        return _get_info(name or self.package, entry)
 
     async def _isdir(self, path: str) -> bool:
         """Check if path is a directory (package).
