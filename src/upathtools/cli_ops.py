@@ -841,6 +841,8 @@ async def _acp_resolved(
     force: bool = False,
 ) -> None:
     """Copy an already-resolved UPath to another UPath."""
+    from upathtools.filesystems.base.rooted import check_found_name
+
     try:
         src_stat = await asyncio.to_thread(src_resolved.stat)
     except OSError, ValueError:
@@ -863,6 +865,8 @@ async def _acp_resolved(
 
         await asyncio.to_thread(dst_resolved.mkdir, parents=True, exist_ok=True)
         children = await asyncio.to_thread(_list_children, src_resolved)
+        for child in children:
+            check_found_name(child.name)
         for child in children:
             await _acp_resolved(
                 child,
@@ -934,7 +938,8 @@ async def amv(
         await asyncio.to_thread(src_resolved.rename, dst_resolved)
     except OSError, NotImplementedError:
         src_is_dir = stat.S_ISDIR(src_stat.st_mode)
-        await _acp_resolved(src_resolved, dst_resolved, recursive=src_is_dir, force=force)
+        # The target was checked above: what is there now is what the failed rename copied
+        await _acp_resolved(src_resolved, dst_resolved, recursive=src_is_dir, force=True)
         await _arm_resolved(src_resolved, recursive=True, force=True)
 
 

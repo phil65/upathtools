@@ -2,12 +2,15 @@
 
 import contextlib
 import io
+import os
+import re
 from typing import Any
 
 from fsspec.asyn import AsyncFileSystem
 from fsspec.spec import AbstractFileSystem
 
 from upathtools.filesystems.base.file_objects import BufferedWriter
+from upathtools.filesystems.base.rooted import check_found_name
 
 
 class BufferedWriteFileSystem(AsyncFileSystem):
@@ -50,3 +53,18 @@ class BufferedWriteFileSystem(AsyncFileSystem):
             with contextlib.suppress(FileNotFoundError):  # append creates the file
                 buffer.write(self.cat_file(path))
         return BufferedWriter(buffer, self, path, autocommit=autocommit, **kwargs)
+
+    async def _expand_path(self, path: str | list[str], *args: Any, **kwargs: Any) -> list[str]:
+        """Expand paths, for copies above all: what is found has to stay below its folder."""
+        expanded = await super()._expand_path(path, *args, **kwargs)
+        paths = [path] if isinstance(path, str) else path
+        given = {self._strip_protocol(p).strip("/") for p in paths}
+        # Of a pattern, the folders before the first wildcard
+        fixed = {re.split(r"[*?\[]", p)[0].rpartition("/")[0] for p in given}
+        folders = sorted((given | fixed) - {""}, key=len, reverse=True)
+        for name in expanded:
+            found = name.strip("/")
+            if found not in given and (".." in found or "%" in found or os.name == "nt"):
+                folder = next((f for f in folders if found.startswith(f"{f}/")), "")
+                check_found_name(found.removeprefix(folder))
+        return expanded

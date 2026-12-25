@@ -35,6 +35,22 @@ def _escapes_root(path: str) -> bool:
     )
 
 
+def check_found_name(name: str) -> None:
+    """Raise ValueError if a name from a listing can't be used below another folder.
+
+    Archives and servers can contain any name, also ones with `..` components, which would
+    put a copy somewhere else. For the same readings of a name as in `_escapes_root()`.
+    """
+    name = re.sub(r"[\t\r\n]", "", name)
+    is_drive = os.name == "nt" and re.match(r"[/\\]*[A-Za-z]:", name)
+    if is_drive or (
+        (".." in name or "%" in name)
+        and any(".." in re.split(r"[/\\?#]", text) for text in (name, _unquote_all(name)))
+    ):
+        msg = f"{name!r} leads out of the folder it was found in"
+        raise ValueError(msg)
+
+
 def _leads_above(components: Iterable[str]) -> bool:
     depth = 0
     for part in components:

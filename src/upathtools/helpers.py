@@ -63,6 +63,8 @@ def fsspec_copy(
         output_path: path where file should get copied to.
         exist_ok: Whether exception should be raised in case stuff would get overwritten
     """
+    from upathtools.filesystems.base.rooted import check_found_name
+
     if isinstance(source_path, UPath):
         src = fsspec.FSMap(source_path.path, source_path.fs)
     else:
@@ -74,6 +76,8 @@ def fsspec_copy(
     if not exist_ok and any(key in target for key in src):
         msg = "cannot overwrite if exist_ok is set to False"
         raise RuntimeError(msg)
+    for key in src:
+        check_found_name(key)
     for k in src:
         target[k] = src[k]
 
@@ -92,7 +96,7 @@ def copy(
         output_path: path where file should get copied to.
         exist_ok: Whether exception should be raised in case stuff would get overwritten
     """
-    from upathtools.filesystems.base.rooted import _escapes_root
+    from upathtools.filesystems.base.rooted import check_found_name
 
     output_p = to_upath(output_path)
     source_p = to_upath(source_path)
@@ -101,14 +105,15 @@ def copy(
             msg = "Cannot copy folder to file!"
             raise RuntimeError(msg)
         # Copy the folder's content into output_path (created if missing)
-        for src_file in source_p.rglob("*"):
-            if src_file.is_dir():
-                continue
-            relative = src_file.relative_to(source_p).as_posix()
-            if _escapes_root(relative):  # archives can contain such names
-                msg = f"{relative!r} leads out of the target directory {output_p}"
-                raise ValueError(msg)
-            _copy_file(src_file, output_p / relative, exist_ok)
+        files = [
+            (src_file, src_file.relative_to(source_p).as_posix())
+            for src_file in source_p.rglob("*")
+            if not src_file.is_dir()
+        ]
+        for _, relative in files:
+            check_found_name(relative)
+        for src_file, relative in files:
+            _copy_file(src_file, output_p / relative.lstrip("/"), exist_ok)
         output_p.mkdir(parents=True, exist_ok=True)
     else:
         if output_p.is_dir():
