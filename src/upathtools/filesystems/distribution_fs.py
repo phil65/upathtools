@@ -1,19 +1,16 @@
 """Filesystem implementation for browsing Python packages hierarchically."""
 
 import importlib.metadata
-import importlib.util
-import os
-import pkgutil
 from typing import TYPE_CHECKING, Any, Literal, Required, TypedDict, overload
 
-import fsspec
-
+from upathtools.filesystems._modules import find_module
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath
 
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from types import ModuleType
+
+    from upathtools.filesystems._modules import ModuleEntry
 
 
 class DistributionInfo(TypedDict, total=False):
@@ -27,23 +24,15 @@ class DistributionInfo(TypedDict, total=False):
     version: str | None
 
 
-def _get_mtime(module: ModuleType) -> float | None:
-    """Get modification time of a module."""
-    try:
-        if hasattr(module, "__file__") and module.__file__:
-            return os.path.getmtime(module.__file__)  # noqa: PTH204
-    except OSError, AttributeError:
-        pass
-    return None
-
-
-def _get_module(module_name: str) -> ModuleType:
-    """Get or import a module."""
-    try:
-        return importlib.import_module(module_name)
-    except ImportError as exc:
-        msg = f"Module {module_name} not found"
-        raise FileNotFoundError(msg) from exc
+def _get_info(name: str, entry: ModuleEntry) -> DistributionInfo:
+    """Create the info dict for a module."""
+    return DistributionInfo(
+        name=name,
+        type="package" if entry.is_package else "module",
+        size=0 if entry.is_package else 1,
+        mtime=entry.mtime,
+        doc=entry.doc,
+    )
 
 
 def _list_packages(detail: bool) -> list[DistributionInfo] | list[str]:
@@ -82,7 +71,10 @@ class DistributionPath(BaseUPath[DistributionInfo]):
 
 
 class DistributionFileSystem(BaseAsyncFileSystem[DistributionPath, DistributionInfo]):
-    """Hierarchical filesystem for browsing Python packages of current environment."""
+    """Hierarchical filesystem for browsing Python packages of current environment.
+
+    The packages are not imported, so that listing or reading them runs none of their code.
+    """
 
     protocol = "distribution"
     upath_cls = DistributionPath
@@ -121,33 +113,10 @@ class DistributionFileSystem(BaseAsyncFileSystem[DistributionPath, DistributionI
         if not norm_path:
             return _list_packages(detail)
 
-        # Convert path to module name
-        module_name = norm_path.replace("/", ".")
-        try:
-            module = _get_module(module_name)
-            contents: list[str | DistributionInfo] = []
-
-            if hasattr(module, "__path__"):
-                # List submodules if it's a package
-                for item in pkgutil.iter_modules(module.__path__):
-                    full_name = f"{module_name}.{item.name}"
-                    if not detail:
-                        contents.append(item.name)
-                    else:
-                        sub_module = _get_module(full_name)
-                        contents.append(
-                            DistributionInfo(
-                                name=item.name,
-                                type="package" if item.ispkg else "module",
-                                size=0 if item.ispkg else 1,
-                                mtime=_get_mtime(sub_module),
-                                doc=sub_module.__doc__,
-                            )
-                        )
-        except ImportError as exc:
-            raise FileNotFoundError(f"Cannot access {path}") from exc
-        else:
-            return contents
+        submodules = find_module(norm_path.replace("/", ".")).submodules()
+        if not detail:
+            return [name for name, _ in submodules]
+        return [_get_info(name, entry) for name, entry in submodules]
 
     async def _info(self, path: str, **kwargs: Any) -> DistributionInfo:
         """Get info about a path."""
@@ -156,22 +125,8 @@ class DistributionFileSystem(BaseAsyncFileSystem[DistributionPath, DistributionI
         if not norm_path:
             return DistributionInfo(name="", type="directory", size=0)
 
-        module_name = norm_path.replace("/", ".")
-        try:
-            module = _get_module(module_name)
-            type_: Literal["package", "module"] = (
-                "package" if hasattr(module, "__path__") else "module"
-            )
-
-            return DistributionInfo(
-                name=module_name.split(".")[-1],
-                type=type_,
-                size=0 if type_ == "package" else 1,
-                mtime=_get_mtime(module),
-                doc=module.__doc__,
-            )
-        except ImportError as exc:
-            raise FileNotFoundError(f"Path {path} not found") from exc
+        entry = find_module(norm_path.replace("/", "."))
+        return _get_info(entry.name.rsplit(".", 1)[-1], entry)
 
     async def _cat_file(
         self, path: str, start: int | None = None, end: int | None = None, **kwargs: Any
@@ -186,16 +141,7 @@ class DistributionFileSystem(BaseAsyncFileSystem[DistributionPath, DistributionI
         if not norm_path:
             raise FileNotFoundError("Cannot read source of root directory")
 
-        module_name = norm_path.replace("/", ".")
-        try:
-            module = _get_module(module_name)
-            if not module.__file__:
-                raise FileNotFoundError(f"No source file for {path}")
-
-            with fsspec.open(module.__file__, "rb") as f:
-                return f.read()
-        except ImportError as exc:
-            raise FileNotFoundError(f"Cannot read source of {path}") from exc
+        return find_module(norm_path.replace("/", ".")).read()
 
 
 if __name__ == "__main__":
