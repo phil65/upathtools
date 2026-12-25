@@ -117,13 +117,15 @@ def _find(name: str, search_path: list[str] | None) -> ModuleEntry | None:
     for finder in sys.meta_path:
         try:
             spec = finder.find_spec(name, search_path)
-        except AttributeError, ImportError:
-            continue
-        except KeyError:  # a namespace package, which needs its parent in sys.modules
+        except (KeyError, ModuleNotFoundError) as e:
+            # a namespace package, which needs its parent in sys.modules (KeyError until 3.14)
             entry = ModuleEntry(name)
             folders = [os.path.join(p, name.rpartition(".")[2]) for p in search_path or []]  # noqa: PTH118
             entry.search_path = [folder for folder in folders if os.path.isdir(folder)]  # noqa: PTH112
-            return entry
+            if isinstance(e, KeyError) or entry.search_path:
+                return entry
+        except AttributeError, ImportError:
+            continue
         except SyntaxError, ValueError:  # it exists: zipimport compiles modules here
             return ModuleEntry(name)
         if spec is not None:

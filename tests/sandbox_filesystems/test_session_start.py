@@ -59,8 +59,7 @@ def _hopx(boxes: Boxes, monkeypatch: pytest.MonkeyPatch) -> HopXFS:
 
 
 def _microsandbox(boxes: Boxes, monkeypatch: pytest.MonkeyPatch) -> MicrosandboxFS:
-    import microsandbox
-
+    microsandbox = pytest.importorskip("microsandbox")  # not available on every platform
     monkeypatch.setattr(microsandbox, "Sandbox", SimpleNamespace(create=_create(boxes)))
     return MicrosandboxFS(asynchronous=True)
 
@@ -80,8 +79,7 @@ def _modal(boxes: Boxes, monkeypatch: pytest.MonkeyPatch) -> ModalFS:
 
 
 def _beam(boxes: Boxes, monkeypatch: pytest.MonkeyPatch) -> BeamFS:
-    import beam
-
+    beam = pytest.importorskip("beam")  # not available on every platform
     boxes.beam = True
 
     def create() -> SimpleNamespace:  # runs in a thread
