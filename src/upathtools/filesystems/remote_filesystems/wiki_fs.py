@@ -172,6 +172,9 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
     def _git_env(self) -> dict[str, str]:
         """Environment for git commands: lets git ask for the token when it needs it."""
         env = dict(os.environ)
+        # Never inherit outer repo overrides (e.g. from git hooks) when acting on temp_dir
+        for var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+            env.pop(var, None)
         if self.token:
             count = int(env.get("GIT_CONFIG_COUNT") or 0)
             # The empty value drops configured helpers, which would also store the token
@@ -246,7 +249,7 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
 
             try:  # Try to fetch to see if the wiki exists
                 await self._run_git(["git", "fetch", "--depth=1"])
-                await self._run_git(["git", "checkout", "origin/master", "--", "."])
+                await self._run_git(["git", "checkout", "-B", "master", "--track", "origin/master"])
                 logger.debug("Wiki repository initialized successfully")
             except subprocess.CalledProcessError as e:
                 if "repository not found" in e.stderr.lower():
@@ -407,11 +410,13 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
             FileNotFoundError: If page doesn't exist
         """
         path = self._strip_protocol(path)
-        if not self._local_path(path).exists():
+        self._local_path(path)  # refuse before pulling
+        await self._pull_if_stale()
+        file_path = self._local_path(path)
+        if not file_path.exists():
             msg = f"Wiki page not found: {path}"
             raise FileNotFoundError(msg)
-        await self._pull_if_stale()
-        with self._local_path(path).open("rb") as f:
+        with file_path.open("rb") as f:
             if start is not None or end is not None:
                 start = start or 0
                 f.seek(start)
@@ -452,6 +457,8 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
             await self.run_cmd(["git", "commit", "-m", msg])
             await self.run_cmd(["git", "push", "origin", "HEAD:master"])
         except subprocess.CalledProcessError as e:
+            await self._run_git(["git", "reset", "--hard", "origin/master"], check=False)
+            await self._run_git(["git", "clean", "-fd"], check=False)
             error_msg = f"Error pushing changes: {e.stderr}"
             raise RuntimeError(error_msg) from e
 
@@ -474,14 +481,15 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
             raise ValueError(msg)
 
         path = self._strip_protocol(path)
-        if not self._local_path(path).exists():
-            msg = f"Wiki page not found: {path}"
-            raise FileNotFoundError(msg)
-
+        self._local_path(path)  # refuse before pulling
         await self._ensure_initialized()
         await self._pull_latest_changes()
+        file_path = self._local_path(path)
+        if not file_path.exists():
+            msg = f"Wiki page not found: {path}"
+            raise FileNotFoundError(msg)
         try:
-            self._local_path(path).unlink()  # Delete file
+            file_path.unlink()  # Delete file
             # Stage the deletion
             await self.run_cmd(["git", "--literal-pathspecs", "rm", "--", path])
             file = pathlib.Path(path)
@@ -490,6 +498,8 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
             await self.run_cmd(["git", "commit", "-m", msg])
             await self.run_cmd(["git", "push", "origin", "HEAD:master"])
         except subprocess.CalledProcessError as e:
+            await self._run_git(["git", "reset", "--hard", "origin/master"], check=False)
+            await self._run_git(["git", "clean", "-fd"], check=False)
             error_msg = f"Error deleting file: {e.stderr}"
             raise RuntimeError(error_msg) from e
 
@@ -516,6 +526,8 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
             info = f"{self.owner}/{self.repo}"
             return WikiInfo(name="", size=0, type="directory", wiki=info)
 
+        self._local_path(path)  # refuse before pulling
+        await self._pull_if_stale()
         file_path = self._local_path(path)
         if not file_path.exists():
             msg = f"Path not found: {path}"
@@ -568,6 +580,9 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
             True if the path exists, False otherwise
         """
         path = self._strip_protocol(path)
+        if self._find_local(path) is None:
+            return False
+        await self._pull_if_stale()
         file_path = self._find_local(path)
         return file_path is not None and file_path.exists()
 
@@ -586,7 +601,9 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
         path = self._strip_protocol(path)
         if not path:
             return True
-
+        if self._find_local(path) is None:
+            return False
+        await self._pull_if_stale()
         file_path = self._find_local(path)
         return file_path is not None and file_path.is_dir()
 
@@ -605,7 +622,9 @@ class WikiFileSystem(BaseAsyncFileSystem[WikiPath, WikiInfo]):
         path = self._strip_protocol(path)
         if not path:
             return False
-
+        if self._find_local(path) is None:
+            return False
+        await self._pull_if_stale()
         file_path = self._find_local(path)
         return file_path is not None and file_path.is_file()
 
