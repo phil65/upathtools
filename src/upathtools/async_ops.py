@@ -686,7 +686,7 @@ async def fsspec_grep(
     Args:
         fs: FSSpec filesystem instance
         pattern: Regex pattern to search for
-        path: Base directory to search in
+        path: Base directory to search in, or a glob pattern for several of them
         file_pattern: Glob pattern to filter files
         case_sensitive: Whether search is case-sensitive
         max_matches: Maximum total matches across all files
@@ -707,7 +707,10 @@ async def fsspec_grep(
         total_matches = 0
         total_bytes = 0
 
-        file_infos = await _glob_below(fs, path, file_pattern)
+        if glob.has_magic(path) and not await fs._exists(path):
+            file_infos = await fs._glob(f"{path.rstrip('/')}/{file_pattern}", detail=True)
+        else:
+            file_infos = await _glob_below(fs, path, file_pattern)
         file_paths = [
             p
             for p, info in file_infos.items()
