@@ -8,6 +8,7 @@ to shell commands via /api/execute for metadata operations.
 import base64
 import contextlib
 import logging
+import re
 import shlex
 from typing import Any, Literal, Required, overload
 
@@ -16,6 +17,10 @@ from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
 
 
 logger = logging.getLogger(__name__)
+
+# A line of `ls -la`: mode, links, owner, group, size (device files have two numbers there),
+# three fields for the date, and the name, which can have spaces
+_LS_LINE = re.compile(r"(\S+)\s+\d+\s+\S+\s+\S+\s+(?:(\d+)|\d+,\s*\d+)\s+\S+\s+\S+\s+\S+ (.+)")
 
 
 class CloudflareInfo(FileInfo, total=False):
@@ -198,21 +203,18 @@ class CloudflareFS(BaseAsyncFileSystem[CloudflarePath, CloudflareInfo]):
             raise OSError(f"Failed to list directory {path}: {stderr}")
 
         files: list[CloudflareInfo] = []
-        for line in stdout.strip().split("\n"):
-            if not line or line.startswith("total"):
+        for line in stdout.split("\n"):
+            match = _LS_LINE.match(line)
+            if match is None:  # the "total" line
                 continue
-
-            parts = line.split()
-            min_parts = 9
-            if len(parts) < min_parts:
-                continue
-            permissions = parts[0]
-            name = parts[-1]
+            permissions, file_size, name = match.groups()
+            if permissions.startswith("l"):
+                name = name.partition(" -> ")[0]
             if name in (".", ".."):
                 continue
             is_dir = permissions.startswith("d")
             full_path = f"{path.rstrip('/')}/{name}" if path != "/" else f"/{name}"
-            size = 0 if is_dir else int(parts[4]) if parts[4].isdigit() else 0
+            size = 0 if is_dir else int(file_size or 0)
             info = CloudflareInfo(
                 name=full_path,
                 size=size,

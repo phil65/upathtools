@@ -10,7 +10,12 @@ from upathtools.filesystems.base import BaseAsyncFileFileSystem, BaseUPath, File
 
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Container, Iterator, Sequence
+
+
+_HEADER = re.compile(r"^(#+)\s+(.+)$")
+_FENCE = re.compile(r"^([ \t]*)(`{3,}|~{3,})\s*(.*?)\s*$")
+_MAX_INDENT = 3  # of a fence outside of list items
 
 
 class MarkdownInfo(FileInfo, total=False):
@@ -52,6 +57,38 @@ class MarkdownNode:
         return len(self.content.encode())
 
 
+def _match_headers(lines: list[str]) -> Iterator[tuple[str, re.Match[str] | None]]:
+    """Yield each line with its header match, which lines in fenced code blocks don't have."""
+    fence = ""
+    in_list = False  # the block belongs to a list item
+    for line in lines:
+        match = _FENCE.match(line)
+        deep = match is not None and len(match[1].expandtabs(4)) > _MAX_INDENT
+        # Closed by at least as many of the same character, without text after them
+        closes = match is not None and match[2].startswith(fence) and not match[3]
+        if in_list and line[:1].strip() and not closes:
+            fence, in_list = "", False  # text without indentation ends the list
+        if fence:
+            if closes and (in_list or not deep):
+                fence, in_list = "", False
+            yield line, None
+        elif match and not (match[2][0] == "`" and "`" in match[3]):
+            fence, in_list = match[2], deep
+            yield line, None
+        else:
+            yield line, _HEADER.match(line)
+
+
+def _unique_name(title: str, siblings: Container[str]) -> str:
+    """Get the path component for a section."""
+    name = base = title.replace("/", "%2F")
+    count = 1
+    while name in siblings:
+        count += 1
+        name = f"{base} ({count})"
+    return name
+
+
 class MarkdownPath(BaseUPath[MarkdownInfo]):
     """UPath implementation for browsing markdown documents."""
 
@@ -64,7 +101,11 @@ class MarkdownPath(BaseUPath[MarkdownInfo]):
 
 
 class MarkdownFileSystem(BaseAsyncFileFileSystem[MarkdownPath, MarkdownInfo]):
-    """Filesystem for browsing markdown documents by header hierarchy."""
+    """Filesystem for browsing markdown documents by header hierarchy.
+
+    Sections are named like their headers. A repeated header below the same parent gets a
+    number ("Usage", "Usage (2)"), and a slash in a header is written as "%2F".
+    """
 
     protocol = "md"
     upath_cls = MarkdownPath
@@ -187,13 +228,12 @@ class MarkdownFileSystem(BaseAsyncFileFileSystem[MarkdownPath, MarkdownInfo]):
             self._root = MarkdownNode("root", 0)
             return
 
-        lines = self._content.splitlines()
-        header_pattern = re.compile(r"^(#+)\s+(.+)$")
+        lines = list(_match_headers(self._content.splitlines()))
 
         # First pass: find minimum header level
         min_level = sys.maxsize
-        for line in lines:
-            if match := header_pattern.match(line):
+        for _, match in lines:
+            if match:
                 level = len(match.group(1))
                 min_level = min(level, min_level)
 
@@ -207,8 +247,8 @@ class MarkdownFileSystem(BaseAsyncFileFileSystem[MarkdownPath, MarkdownInfo]):
         self._root = MarkdownNode("root", 0)
         current_path.append(self._root)
 
-        for line in lines:
-            if match := header_pattern.match(line):
+        for line, match in lines:
+            if match:
                 # Process accumulated content
                 if current_content and current_path:
                     current_path[-1].content = "\n".join(current_content)
@@ -230,7 +270,8 @@ class MarkdownFileSystem(BaseAsyncFileFileSystem[MarkdownPath, MarkdownInfo]):
                     continue
 
                 # Add to parent's children
-                current_path[-1].children[title] = node
+                siblings = current_path[-1].children
+                siblings[_unique_name(title, siblings)] = node
                 current_path.append(node)
             else:
                 current_content.append(line)

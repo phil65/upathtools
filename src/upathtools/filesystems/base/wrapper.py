@@ -1,19 +1,24 @@
 """Wrapper filesystem base class."""
 
 import asyncio
+import contextlib
 from dataclasses import dataclass
+from glob import has_magic
 import inspect
+from itertools import groupby
+import sys
 import threading
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from fsspec import filesystem
-from fsspec.asyn import AsyncFileSystem
+from fsspec.asyn import AsyncFileSystem, _run_coros_in_chunks
 from fsspec.callbacks import DEFAULT_CALLBACK
 from fsspec.implementations.local import LocalFileSystem
+from fsspec.utils import other_paths
 from upath.registry import get_upath_class
 
 from upathtools.async_helpers import sync_wrapper
-from upathtools.async_ops import _has_async_impl, is_loop_bound, to_async_fs
+from upathtools.async_ops import _for_running_loop, _has_async_impl, is_loop_bound, to_async_fs
 from upathtools.async_upath import AsyncUPath
 from upathtools.filesystems.base.buffered import BufferedWriteFileSystem
 from upathtools.filesystems.base.protocols import (
@@ -43,6 +48,18 @@ if TYPE_CHECKING:
     ]
     # Callback for lazy initialization: called once on first access
     OnFirstAccessCallback = Callable[["WrapperFileSystem"], None]
+
+
+def _parent(path: str) -> str:
+    return path.rpartition("/")[0]
+
+
+def _has_parent(path: str, directories: set[str]) -> bool:
+    """Whether one of the directories contains the path."""
+    while path := _parent(path):
+        if path in directories:
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -349,6 +366,21 @@ class WrapperFileSystem(BufferedWriteFileSystem):
         result.update(self._fs_mounts)
         return result
 
+    def _update_loop_copy(self, copy: WrapperFileSystem) -> None:
+        """Give the copy for the running event loop the current mounts."""
+        self._ensure_initialized()  # can add mounts; once, not again for the copy
+        copy._initialized = copy._init_done = True
+        copy._content_mounts = dict(self._content_mounts)
+        copy._fs_mounts = {
+            path: FilesystemMount(path=path, fs=_for_running_loop(mount.fs))
+            for path, mount in self._fs_mounts.items()
+        }
+
+    def _is_virtual_directory(self, path: str) -> bool:
+        """Whether there are mounts below the path."""
+        prefix = _normalize_mount_path(path).rstrip("/") + "/"
+        return any(m.startswith(prefix) for m in (*self._content_mounts, *self._fs_mounts))
+
     # Callback helpers
 
     async def _apply_info_callback(self, info: dict[str, Any]) -> dict[str, Any]:
@@ -418,12 +450,18 @@ class WrapperFileSystem(BufferedWriteFileSystem):
             return {"name": mount.path, "type": "file", "size": len(mount.content)}
         if mount_type == "fs":
             assert isinstance(mount, FilesystemMount)
-            info = await mount.fs._info(relative, **kwargs)
+            fs, target = mount.fs, relative
+        else:
+            fs, target = self.fs, path
+        try:
+            info = await fs._info(target, **kwargs)
+        except FileNotFoundError:
+            if not self._is_virtual_directory(path):
+                raise
+            info = {"name": _normalize_mount_path(path), "type": "directory", "size": 0}
+        if mount_type == "fs":
             # Rewrite the name to use our mount path, in a copy: the dict may be cached
             info = {**info, "name": _normalize_mount_path(path)}
-            return await self._apply_info_callback(info)
-
-        info = await self.fs._info(path, **kwargs)
         return await self._apply_info_callback(info)
 
     @overload
@@ -447,16 +485,19 @@ class WrapperFileSystem(BufferedWriteFileSystem):
             msg = f"Not a directory: {path}"
             raise NotADirectoryError(msg)
 
+        fs, target, prefix = self.fs, path, None
         if mount_type == "fs":
             assert isinstance(mount, FilesystemMount)
-            raw = await mount.fs._ls(relative, detail=detail, **kwargs)
-            prefix: str | None = mount.path
-        else:
-            raw = await self.fs._ls(path, detail=detail, **kwargs)
-            prefix = None
-
+            fs, target, prefix = mount.fs, relative, mount.path
         # Merge in virtual entries from mounts (paths already in the listing win)
         virtual = self._get_virtual_entries_for_path(path, detail=detail)
+        try:
+            raw = await fs._ls(target, detail=detail, **kwargs)
+        except FileNotFoundError:
+            if not virtual:
+                raise
+            raw = []
+
         if detail:
             infos: list[dict[str, Any]] = list(raw)
             if prefix is not None:
@@ -555,19 +596,11 @@ class WrapperFileSystem(BufferedWriteFileSystem):
 
         if mount_type == "content":
             return False  # Content mounts are files
-
+        if self._is_virtual_directory(path):
+            return True
         if mount_type == "fs":
             assert isinstance(mount, FilesystemMount)
             return await mount.fs._isdir(relative, **kwargs)
-
-        # Also check if path is a virtual directory (has mounts underneath)
-        normalized = _normalize_mount_path(path)
-        for mount_path in self._content_mounts:
-            if mount_path.startswith(normalized + "/"):
-                return True
-        for mount_path in self._fs_mounts:
-            if mount_path.startswith(normalized + "/"):
-                return True
 
         return await self.fs._isdir(path, **kwargs)
 
@@ -575,21 +608,11 @@ class WrapperFileSystem(BufferedWriteFileSystem):
         self._ensure_initialized()
         mount_type, mount, relative = self._resolve_mount(path)
 
-        if mount_type == "content":
+        if mount_type == "content" or self._is_virtual_directory(path):
             return True
-
         if mount_type == "fs":
             assert isinstance(mount, FilesystemMount)
             return await mount.fs._exists(relative, **kwargs)
-
-        # Also check if path is a virtual directory (has mounts underneath)
-        normalized = _normalize_mount_path(path)
-        for mount_path in self._content_mounts:
-            if mount_path.startswith(normalized + "/"):
-                return True
-        for mount_path in self._fs_mounts:
-            if mount_path.startswith(normalized + "/"):
-                return True
 
         return await self.fs._exists(path, **kwargs)
 
@@ -613,8 +636,94 @@ class WrapperFileSystem(BufferedWriteFileSystem):
             await self.fs._mv(path1, path2, recursive=recursive, **kwargs)
             return
         # fsspec's generic move: copy, then remove the source
-        await self.fs._copy(path1, path2, recursive=recursive, **kwargs)
-        await self.fs._rm(path1, recursive=recursive)
+        if isinstance(path1, str):
+            await self._copy_and_remove(path1, path2, recursive=recursive, **kwargs)
+        else:
+            await self.fs._copy(path1, path2, **kwargs | {"on_error": "raise"})
+            await self.fs._rm(path1)
+
+    async def _copy_and_remove(
+        self,
+        source: str,
+        target: str,
+        *,
+        recursive: bool,
+        maxdepth: int | None = None,
+        batch_size: int | None = None,
+        on_error: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Copy to the same paths as `_copy()`, and remove what has arrived.
+
+        `_copy(recursive=True)` ignores each FileNotFoundError: it can't copy directories on
+        every filesystem. But the target's directory can be missing too, so `on_error` isn't
+        used here.
+        """
+        fs = self.fs
+        if fs._strip_protocol(source) == fs._strip_protocol(target):
+            return
+        is_pattern = has_magic(source)
+        batch_size = batch_size or fs.batch_size
+        paths = await fs._expand_path(source, recursive=recursive, maxdepth=maxdepth)
+        if not recursive:
+            paths = [path for path in paths if not await fs._isdir(path)]
+            if not paths:
+                msg = f"Cannot move a directory without recursive=True: {source}"
+                raise IsADirectoryError(msg)
+        if is_pattern:
+            into = len(paths) == 1
+        else:
+            is_dir = target.endswith("/") or await fs._isdir(target)
+            into = is_dir and not source.endswith("/")
+        targets = other_paths(paths, target, exists=into)
+
+        stripped = [fs._strip_protocol(path) for path in targets]
+        if stripped == paths:
+            return
+        sources = set(paths)
+        if any(path in sources or (recursive and _has_parent(path, sources)) for path in stripped):
+            msg = f"Cannot move {source} into itself: {target}"
+            raise OSError(msg)
+
+        # Directories first, from the top: some filesystems need them for the files
+        parents = {_parent(path) for path in paths}
+
+        def order(pair: tuple[str, str]) -> int:
+            return pair[0].count("/") if pair[0] in parents else sys.maxsize
+
+        for _, group in groupby(sorted(zip(paths, targets, strict=True), key=order), key=order):
+            pairs = list(group)
+            results = await _run_coros_in_chunks(
+                [fs._cp_file(*pair, **kwargs) for pair in pairs],
+                batch_size=batch_size,
+                return_exceptions=True,
+                nofiles=True,
+            )
+            for (path, _), result in zip(pairs, results, strict=True):
+                if isinstance(result, FileNotFoundError) and (
+                    path in parents or await fs._isdir(path)
+                ):
+                    continue
+                if isinstance(result, BaseException):
+                    raise result
+
+        if not is_pattern and maxdepth is None:
+            await fs._rm(source, recursive=recursive)
+            return
+        # Not the pattern again: it can match the copies, or what is too deep to be copied
+        is_dirs = await _run_coros_in_chunks(
+            [fs._isdir(path) for path in paths], batch_size=batch_size, nofiles=True
+        )
+        directories = {path for path, is_dir in zip(paths, is_dirs, strict=True) if is_dir}
+        await _run_coros_in_chunks(
+            [fs._rm_file(path) for path in sources - directories],
+            batch_size=batch_size,
+            nofiles=True,
+        )
+        if maxdepth is None and isinstance(fs, SupportsRmdir):
+            for path in reversed([p for p in paths if p in directories]):
+                with contextlib.suppress(OSError, NotImplementedError):  # e.g. an object store
+                    await fs._rmdir(path)
 
     async def _copy(
         self,

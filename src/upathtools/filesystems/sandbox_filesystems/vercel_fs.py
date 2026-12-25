@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
 from upathtools.async_helpers import sync_wrapper
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
+from upathtools.filesystems.sandbox_filesystems._session_lock import SessionLock
 
 
 if TYPE_CHECKING:
@@ -151,6 +152,7 @@ class VercelFS(BaseAsyncFileSystem[VercelPath, VercelInfo]):
         self._client: SandboxClient | None = None
         self._sandbox: Sandbox | None = None
         self._session_started = False
+        self._session_lock = SessionLock()
 
     @staticmethod
     def _get_kwargs_from_urls(path: str) -> dict[str, Any]:
@@ -179,10 +181,16 @@ class VercelFS(BaseAsyncFileSystem[VercelPath, VercelInfo]):
 
     async def _get_sandbox(self) -> Sandbox:
         """Get or create the Vercel sandbox instance."""
+        if self._sandbox is None:
+            async with self._session_lock():
+                if self._sandbox is None:
+                    self._sandbox = await self._start_sandbox()
+        return self._sandbox
+
+    async def _start_sandbox(self) -> Sandbox:
+        """Connect to the sandbox, or create one."""
         from vercel.sandbox import SandboxResources
 
-        if self._sandbox is not None:
-            return self._sandbox
         client = self._get_client()
         resources = (
             SandboxResources(vcpus=self._vcpus, memory=self._memory)
@@ -190,7 +198,7 @@ class VercelFS(BaseAsyncFileSystem[VercelPath, VercelInfo]):
             else None
         )
         if self._sandbox_name:
-            self._sandbox, created = await client.get_or_create_sandbox(
+            sandbox, created = await client.get_or_create_sandbox(
                 name=self._sandbox_name,
                 image=self._image,
                 source=self._source,
@@ -201,7 +209,7 @@ class VercelFS(BaseAsyncFileSystem[VercelPath, VercelInfo]):
             )
             action = "Created" if created else "Connected to"
         else:
-            self._sandbox = await client.create_sandbox(
+            sandbox = await client.create_sandbox(
                 image=self._image,
                 source=self._source,
                 ports=self._ports,
@@ -209,10 +217,10 @@ class VercelFS(BaseAsyncFileSystem[VercelPath, VercelInfo]):
                 resources=resources,
                 env=self._env,
             )
-            self._sandbox_name = self._sandbox.name
+            self._sandbox_name = sandbox.name
             action = "Created"
-        logger.info("%s Vercel sandbox: %s", action, self._sandbox.name)
-        return self._sandbox
+        logger.info("%s Vercel sandbox: %s", action, sandbox.name)
+        return sandbox
 
     async def set_session(self) -> None:
         """Initialize the Vercel session."""

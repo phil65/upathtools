@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
 from upathtools.async_helpers import sync_wrapper
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
+from upathtools.filesystems.sandbox_filesystems._session_lock import SessionLock
 
 
 if TYPE_CHECKING:
@@ -67,6 +68,7 @@ class HopXFS(BaseAsyncFileSystem[HopXPath, HopXInfo]):
         self._timeout_seconds = timeout_seconds
         self._sandbox: AsyncSandbox | None = None
         self._session_started = False
+        self._session_lock = SessionLock()
 
     @staticmethod
     def _get_kwargs_from_urls(path: str) -> dict[str, Any]:
@@ -75,22 +77,25 @@ class HopXFS(BaseAsyncFileSystem[HopXPath, HopXInfo]):
 
     async def _get_sandbox(self) -> AsyncSandbox:
         """Get or create HopX sandbox instance."""
+        if self._sandbox is None:
+            async with self._session_lock():
+                if self._sandbox is None:
+                    self._sandbox = await self._start_sandbox()
+        return self._sandbox
+
+    async def _start_sandbox(self) -> AsyncSandbox:
+        """Connect to the sandbox, or create one."""
         from hopx_ai import AsyncSandbox
 
-        if self._sandbox is not None:
-            return self._sandbox
-
         if self._sandbox_id:
-            self._sandbox = await AsyncSandbox.connect(self._sandbox_id, api_key=self._api_key)
-        else:
-            self._sandbox = await AsyncSandbox.create(
-                self._template,
-                api_key=self._api_key,
-                timeout_seconds=self._timeout_seconds,
-            )
-            self._sandbox_id = self._sandbox.sandbox_id
-
-        return self._sandbox
+            return await AsyncSandbox.connect(self._sandbox_id, api_key=self._api_key)
+        sandbox = await AsyncSandbox.create(
+            self._template,
+            api_key=self._api_key,
+            timeout_seconds=self._timeout_seconds,
+        )
+        self._sandbox_id = sandbox.sandbox_id
+        return sandbox
 
     async def set_session(self) -> None:
         """Initialize the HopX session."""

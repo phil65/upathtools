@@ -8,6 +8,7 @@ import posixpath
 from typing import TYPE_CHECKING, Any, Self, overload
 
 from upath import UPath
+from upath._protocol import get_upath_protocol
 from upath._stat import UPathStatResult
 
 from upathtools.filesystems.base.protocols import SupportsRmdir
@@ -45,6 +46,24 @@ async def ensure_different_files(
     if same:
         msg = "Source and target are the same file"
         raise OSError(errno.EINVAL, msg, str(source), None, str(target))
+
+
+def resolve_target(source: UPath, target: JoinablePathLike) -> UPath:
+    """Return the path to copy or move `source` to.
+
+    Paths keep their own filesystem. Strings are paths on the filesystem instance of
+    `source`, except URLs with another protocol or other options (host, repository, ...).
+    """
+    if isinstance(target, UPath):
+        return target
+    if protocol := get_upath_protocol(target):
+        url_path = UPath(target)
+        options = source.storage_options
+        if protocol != source.protocol or any(
+            options.get(key) != value for key, value in url_path.storage_options.items()
+        ):
+            return url_path
+    return source.with_segments(target)
 
 
 class BaseUPath[TInfoDict = dict[str, Any]](UPath):
@@ -291,16 +310,27 @@ class BaseUPath[TInfoDict = dict[str, Any]](UPath):
                 **kwargs,
             )
 
-    async def acopy(self, target: JoinablePathLike, **kwargs: Any) -> BaseUPath[Any]:
-        """Asynchronously copy file to target location."""
-        path = type(self)(target) if not isinstance(target, BaseUPath) else target
-        content = await self.aread_bytes()  # Read source and write to target
-        await path.awrite_bytes(content)
-        return path
+    def _async_target(self, target: JoinablePathLike) -> BaseUPath[Any] | AsyncUPath:
+        from upathtools.async_upath import AsyncUPath
 
-    async def amove(self, target: JoinablePathLike) -> BaseUPath:
-        """Asynchronously move file to target location."""
-        target_path = type(self)(target) if not isinstance(target, BaseUPath) else target
+        if isinstance(target, AsyncUPath):
+            return target
+        path = resolve_target(self, target)
+        return path if isinstance(path, BaseUPath) else AsyncUPath._from_upath(path)
+
+    async def acopy(self, target: JoinablePathLike, **kwargs: Any) -> BaseUPath[Any] | AsyncUPath:
+        """Asynchronously copy file to target location.
+
+        A string without a protocol is a path on the same filesystem instance.
+        """
+        target_path = self._async_target(target)
+        content = await self.aread_bytes()
+        await target_path.awrite_bytes(content)
+        return target_path
+
+    async def amove(self, target: JoinablePathLike) -> BaseUPath[Any] | AsyncUPath:
+        """Asynchronously move file to target location, like `acopy`."""
+        target_path = self._async_target(target)
         await ensure_different_files(self, target_path)
         moved = await self.acopy(target_path)
         await self.aunlink()

@@ -13,6 +13,7 @@ import uuid
 
 from upathtools.async_helpers import sync_wrapper
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
+from upathtools.filesystems.sandbox_filesystems._session_lock import SessionLock
 
 
 if TYPE_CHECKING:
@@ -127,6 +128,7 @@ class MicrosandboxFS(BaseAsyncFileSystem[MicrosandboxPath, MicrosandboxInfo]):
         super().__init__(**kwargs)
         self._sandbox = sandbox
         self._owns_sandbox = False
+        self._session_lock = SessionLock()
         self.name = name
         self.image = image
         self.memory = memory
@@ -135,18 +137,25 @@ class MicrosandboxFS(BaseAsyncFileSystem[MicrosandboxPath, MicrosandboxInfo]):
     async def _get_sandbox(self) -> Sandbox:
         """Return the sandbox, creating an owned one on first use if none was given."""
         if self._sandbox is None:
-            from microsandbox import Sandbox
-
-            self._sandbox = await Sandbox.create(
-                self.name or f"upathtools-{uuid.uuid4().hex[:12]}",
-                image=self.image,
-                memory=self.memory,
-                cpus=self.cpus,
-                ephemeral=True,
-            )
-            self._owns_sandbox = True
-            logger.info("Started Microsandbox: %s", self._sandbox.name)
+            async with self._session_lock():
+                if self._sandbox is None:
+                    self._sandbox = await self._start_sandbox()
         return self._sandbox
+
+    async def _start_sandbox(self) -> Sandbox:
+        """Create a sandbox owned by this filesystem."""
+        from microsandbox import Sandbox
+
+        sandbox = await Sandbox.create(
+            self.name or f"upathtools-{uuid.uuid4().hex[:12]}",
+            image=self.image,
+            memory=self.memory,
+            cpus=self.cpus,
+            ephemeral=True,
+        )
+        self._owns_sandbox = True
+        logger.info("Started Microsandbox: %s", sandbox.name)
+        return sandbox
 
     async def set_session(self) -> None:
         """Ensure the sandbox exists."""

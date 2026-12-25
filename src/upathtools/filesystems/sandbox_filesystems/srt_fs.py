@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import stat
 import sys
 import tempfile
@@ -69,6 +70,18 @@ def write_srt_settings(settings: dict[str, Any]) -> Path:
     with os.fdopen(fd, "w", encoding="utf-8") as file:
         file.write(text)
     return Path(name)
+
+
+_KILL_TIMEOUT = 1.0  # seconds until a killed command counts as finished
+
+
+def _kill(proc: asyncio.subprocess.Process) -> None:
+    """Kill the shell with all processes below it (srt and the command)."""
+    with contextlib.suppress(ProcessLookupError):
+        if sys.platform == "win32":
+            proc.kill()
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
 
 
 class SRTInfo(FileInfo, total=False):
@@ -174,8 +187,16 @@ class SRTFS(BaseAsyncFileSystem[SRTPath, SRTInfo]):
             wrapped,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,  # its own process group, for _kill
         )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=self._timeout)
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=self._timeout)
+        except BaseException:  # a timeout or a cancelled task: the command must not go on
+            _kill(proc)
+            # Also waits for the output, which a process outside of the group can keep open
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(proc.wait(), timeout=_KILL_TIMEOUT)
+            raise
         return (
             stdout.decode() if stdout else "",
             stderr.decode() if stderr else "",
