@@ -10,6 +10,9 @@ from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
 if TYPE_CHECKING:
     import gitlab
     from gitlab.v4.objects import Project
+    from upath.types import JoinablePathLike
+
+    from upathtools.async_upath import AsyncUPath
 
 
 class GitLabInfo(FileInfo, total=False):
@@ -20,10 +23,73 @@ class GitLabInfo(FileInfo, total=False):
     sha: str
 
 
+PREFIX = "gitlab://"
+DEFAULT_URL = "https://gitlab.com"
+
+
+def _split_url(url: str) -> tuple[dict[str, Any], str]:
+    """Split a `gitlab://` URL into constructor arguments and the path in the repository."""
+    parts = url.removeprefix(PREFIX).split("/")
+    options: dict[str, Any] = {}
+    if len(parts) >= 3 and "." in parts[0]:  # noqa: PLR2004
+        options["url"] = f"https://{parts.pop(0)}"
+    if len(parts) < 2:  # noqa: PLR2004
+        return options, ""
+    namespace, project, *path = parts
+    project, _, ref = project.partition("@")
+    options["project_id"] = f"{namespace}/{project}"
+    if ref:
+        options["ref"] = ref
+    return options, "/".join(path)
+
+
 class GitLabPath(BaseUPath[GitLabInfo]):
-    """GitLab-specific UPath implementation."""
+    """GitLab-specific UPath implementation.
+
+    `path` is the path in the repository. Host, project and ref of a URL are storage
+    options, and part of the URL that `str()` returns.
+    """
 
     __slots__ = ()
+
+    @classmethod
+    def _transform_init_args(
+        cls,
+        args: tuple[JoinablePathLike, ...],
+        protocol: str,
+        storage_options: dict[str, Any],
+    ) -> tuple[tuple[JoinablePathLike, ...], str, dict[str, Any]]:
+        if args and isinstance(args[0], str) and args[0].startswith(PREFIX):
+            options, path = _split_url(args[0])
+            project = storage_options.get("project_id")
+            if project is None or project == options.get("project_id"):
+                storage_options = {**options, **storage_options}
+            else:  # the URL has only the path: gitlab://src/main.py, project_id=...
+                path = args[0].removeprefix(PREFIX)
+            args = (path, *args[1:])
+            protocol = "gitlab"
+        return super()._transform_init_args(args, protocol, storage_options)
+
+    @property
+    def path(self) -> str:
+        """The path in the repository, in the form of the names in listings."""
+        return super().path.strip("/") or "/"
+
+    def __str__(self) -> str:
+        """Return the URL (with the project, if it is known)."""
+        options = {
+            key: value
+            for key in ("url", "project_id", "ref")
+            if (value := self.storage_options.get(key)) and value != DEFAULT_URL
+        }
+        if self._relative_base is None and options.get("project_id"):
+            host = str(options.get("url", "")).removeprefix("https://")
+            ref = f"@{options['ref']}" if "ref" in options else ""
+            parts = [host, f"{options['project_id']}{ref}", self.path.strip("/")]
+            url = PREFIX + "/".join(part for part in parts if part)
+            if _split_url(url)[0] == options:  # not for numeric ids and refs with a slash
+                return url
+        return super().__str__()
 
 
 class GitLabFileSystem(BaseAsyncFileSystem[GitLabPath, GitLabInfo]):
@@ -47,7 +113,7 @@ class GitLabFileSystem(BaseAsyncFileSystem[GitLabPath, GitLabInfo]):
         self,
         project_id: str | int | None = None,
         ref: str | None = None,
-        url: str = "https://gitlab.com",
+        url: str = DEFAULT_URL,
         private_token: str | None = None,
         oauth_token: str | None = None,
         job_token: str | None = None,
@@ -84,42 +150,8 @@ class GitLabFileSystem(BaseAsyncFileSystem[GitLabPath, GitLabInfo]):
             - gitlab://namespace/project@ref/path
             - gitlab://gitlab.example.com/namespace/project@ref/path
         """
-        path = path.removeprefix("gitlab://")
-        if not path:
-            return {}
-
-        out: dict[str, Any] = {}
-        ref: str | None = None
-
-        # Check if custom host is specified (contains more than 2 slashes before @)
-        parts = path.split("/")
-        if len(parts) >= 3 and "." in parts[0]:  # noqa: PLR2004
-            # Custom GitLab instance
-            out["url"] = f"https://{parts[0]}"
-            parts = parts[1:]
-            path = "/".join(parts)
-
-        # Handle ref in project path (namespace/project@ref)
-        if "@" in path:
-            path_before_at, rest = path.split("@", 1)
-            if "/" in rest:
-                ref, _ = rest.split("/", 1)
-            else:
-                ref = rest
-            # Reconstruct path without ref
-            path = path_before_at
-            if "/" in rest:
-                path = path_before_at
-
-        # Extract namespace/project (first two path components)
-        parts = path.split("/")
-        if len(parts) >= 2:  # noqa: PLR2004
-            out["project_id"] = f"{parts[0]}/{parts[1]}"
-
-        if ref:
-            out["ref"] = ref
-
-        return out
+        # UPath asks for paths too, which have no project
+        return _split_url(path)[0] if path.startswith(PREFIX) else {}
 
     @overload
     @classmethod
@@ -130,42 +162,44 @@ class GitLabFileSystem(BaseAsyncFileSystem[GitLabPath, GitLabInfo]):
     def _strip_protocol(cls, path: list[str]) -> list[str]: ...
 
     @classmethod
-    def _strip_protocol(cls, path: str | list[str]) -> str | list[str]:  # noqa: PLR0911
-        """Strip protocol and extract file path."""
+    def _strip_protocol(cls, path: str | list[str]) -> str | list[str]:
+        """Return the path in the repository.
+
+        Host, project and ref are removed from URLs. Paths without the protocol are
+        relative to the repository root already.
+        """
         if isinstance(path, list):
             return [cls._strip_protocol(p) for p in path]
-        path = path.removeprefix("gitlab://")
-        if not path:
-            return ""
+        if path.startswith(PREFIX):
+            path = _split_url(path)[1]
+        return path.strip("/")
 
-        # Remove host if present
-        parts = path.split("/")
-        if len(parts) >= 1 and "." in parts[0]:
-            parts = parts[1:]
+    @overload
+    def get_upath(self, path: str | None = None, *, as_async: Literal[True]) -> AsyncUPath: ...
 
-        # Handle ref in project part (namespace/project@ref/path)
-        if len(parts) >= 2:  # noqa: PLR2004
-            project_part = parts[1]
-            if "@" in project_part:
-                # Format: namespace/project@ref/path/to/file
-                _project_name, ref_and_path = project_part.split("@", 1)
-                if "/" in ref_and_path:
-                    # ref/path/to/file -> extract path after ref
-                    _, file_path = ref_and_path.split("/", 1)
-                    # Combine with remaining parts
-                    remaining = parts[2:]
-                    if remaining:
-                        return file_path + "/" + "/".join(remaining)
-                    return file_path
-                # Just ref, no file path after it
-                if len(parts) > 2:  # noqa: PLR2004
-                    return "/".join(parts[2:])
-                return ""
+    @overload
+    def get_upath(
+        self, path: str | None = None, *, as_async: Literal[False] = False
+    ) -> GitLabPath: ...
 
-        # No ref specified, skip namespace/project
-        if len(parts) > 2:  # noqa: PLR2004
-            return "/".join(parts[2:])
-        return ""
+    @overload
+    def get_upath(
+        self, path: str | None = None, *, as_async: bool = False
+    ) -> GitLabPath | AsyncUPath: ...
+
+    def get_upath(
+        self, path: str | None = None, *, as_async: bool = False
+    ) -> GitLabPath | AsyncUPath:
+        """Get a UPath object for the given path in the repository (default: its root)."""
+        from upathtools.async_upath import AsyncUPath
+
+        # The project has to be known: `gitlab://src/main.py` would be the project src/main.py
+        options: dict[str, Any] = {"project_id": self._project_id, "url": self._url}
+        if self._ref is not None:
+            options["ref"] = self._ref
+        path_obj = GitLabPath(self._strip_protocol(path or ""), protocol="gitlab", **options)
+        path_obj._fs_cached = self
+        return AsyncUPath._from_upath(path_obj) if as_async else path_obj
 
     def _get_client(self) -> gitlab.Gitlab:
         """Get or create GitLab client."""
