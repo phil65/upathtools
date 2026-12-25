@@ -243,6 +243,12 @@ def _matches_filters(path: UPath, include: str | None, exclude: str | None) -> b
     return not (exclude and fnmatch.fnmatch(name, exclude))
 
 
+def _split_lines(data: bytes) -> list[bytes]:
+    """The lines of a file; the break at the end of the last one doesn't start another."""
+    lines = data.split(b"\n")
+    return lines if lines[-1] else lines[:-1]
+
+
 def _is_binary(data: bytes) -> bool:
     """Check if data appears to be binary (contains a NUL byte in the first 8KB)."""
     return b"\x00" in data[:8192]
@@ -473,7 +479,7 @@ async def ahead(
     data = await asyncio.to_thread(resolved.read_bytes)
 
     if as_bytes:
-        byte_lines = data.split(b"\n")[:n]
+        byte_lines = _split_lines(data)[:n]
         return b"\n".join(byte_lines)
 
     text = data.decode(encoding, errors=errors)
@@ -523,7 +529,7 @@ async def atail(
         return b"" if as_bytes else ""
 
     if as_bytes:
-        byte_lines = data.split(b"\n")[-n:]
+        byte_lines = _split_lines(data)[-n:]
         return b"\n".join(byte_lines)
 
     text = data.decode(encoding, errors=errors)

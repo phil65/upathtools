@@ -346,3 +346,15 @@ def test_mv_to_another_filesystem_keeps_what_links_point_to(tmp_path):
     assert (tmp_path / "shared/keep.txt").read_text() == "keep"
     assert not (tmp_path / "proj").exists()
     assert memory.cat_file("/proj/link/keep.txt") == b"keep"
+
+
+@pytest.mark.parametrize("data", [b"a\nb\nc\n", b"a\nb\nc", b"a\n\n", b"\n", b""])
+def test_head_and_tail_give_the_same_lines_as_bytes(tmp_path, data: bytes):
+    from upathtools import cli_ops
+
+    (tmp_path / "f").write_bytes(data)
+    base = UPath(tmp_path)
+    for n in (-2, -1, 0, 1, 2, 9):
+        for command in (cli_ops.head, cli_ops.tail):
+            text = command("f", base, n=n)
+            assert command("f", base, n=n, as_bytes=True) == text.encode()
