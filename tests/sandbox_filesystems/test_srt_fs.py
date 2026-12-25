@@ -1,14 +1,19 @@
 """SRTFS: the srt settings it runs its commands with."""
 
+import asyncio
+import contextlib
 import json
+import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 
 import pytest
 
+from upathtools.async_helpers import sync
 from upathtools.filesystems.sandbox_filesystems.srt_fs import SRTFS, write_srt_settings
 
 
@@ -149,3 +154,59 @@ async def test_sandboxed_command_cannot_rewrite_another_ones_settings(tmp_path: 
     finally:
         path.unlink(missing_ok=True)
         own.unlink(missing_ok=True)
+
+
+@pytest.fixture
+def fake_srt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `srt` that runs `srt --settings FILE -c COMMAND` in another process, unsandboxed."""
+    program = tmp_path / "bin/srt"
+    program.parent.mkdir()
+    program.write_text('#!/bin/sh\nsh -c "$4"\nexit $?\n')
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{program.parent}:{os.environ['PATH']}")
+
+
+def _is_running(pid: int) -> bool:
+    """Whether the process exists and is no zombie (nobody may wait for orphans)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    status = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, check=False)
+    return status.stdout.strip()[:1] not in (b"", b"Z")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
+@pytest.mark.usefixtures("fake_srt")
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_unfinished_command_is_killed(tmp_path: Path, cancel: bool) -> None:
+    """After a timeout, and when the caller's task is cancelled."""
+    pid_file = tmp_path / "pid"
+    command = f"echo $$ > {pid_file}.new; mv {pid_file}.new {pid_file}; sleep 600; echo late"
+    fs = SRTFS(timeout=None if cancel else 3, asynchronous=True, skip_instance_cache=True)
+    task = asyncio.create_task(fs._run_command(command))
+    while not pid_file.exists():
+        assert not task.done()
+        await asyncio.sleep(0.02)
+    pid = int(pid_file.read_text())
+    if cancel:
+        task.cancel()
+    with pytest.raises(asyncio.CancelledError if cancel else TimeoutError):
+        await task
+    try:
+        for _ in range(100):  # killed, but init may still have to remove it
+            if not _is_running(pid):
+                break
+            await asyncio.sleep(0.05)
+        assert not _is_running(pid)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
+@pytest.mark.usefixtures("fake_srt")
+def test_finished_command() -> None:
+    fs = SRTFS(timeout=30, skip_instance_cache=True)
+    result = sync(fs.loop, fs._run_command, "echo out; echo err >&2; exit 3")
+    assert result == ("out\n", "err\n", 3)
