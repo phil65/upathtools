@@ -200,3 +200,59 @@ async def test_move_into_itself_of_a_sync_filesystem_keeps_the_source() -> None:
     with pytest.raises(OSError, match="itself"):
         await fs._mv("/a", "/a/new", recursive=True)
     assert memory.cat_file("/a/x") == b"1"
+
+
+async def test_plain_union_mv_into_itself_and_same_dir_keeps_files() -> None:
+    """Regression test for #86: plain UnionFileSystem.mv() protects against self-moves."""
+    mem = IsolatedMemoryFileSystem()
+    mem.pipe_file("/a/x", b"1")
+    fs = UnionFileSystem({"m": mem}, asynchronous=True)
+
+    with pytest.raises(OSError, match="itself"):
+        await fs._mv("m/a", "m/a/new", recursive=True)
+    assert mem.cat_file("/a/x") == b"1"
+
+    await fs._mv("m/a/x", "m/a")
+    assert mem.cat_file("/a/x") == b"1"
+
+
+async def test_two_mounts_of_same_folder_keep_files(tmp_path) -> None:
+    """Regression test for #86: moving between aliased mounts keeps files."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a/x").write_text("1")
+
+    union = UnionFileSystem(
+        {"m": tmp_path.as_posix(), "s": (tmp_path / "a").as_posix()},
+        asynchronous=True,
+    )
+    # Same file via two mounts: must keep the file
+    await union._mv("m/a/x", "s/x")
+    assert (tmp_path / "a/x").read_text() == "1"
+
+    # Directory moved into itself via a second mount: must raise and keep the file
+    with pytest.raises(OSError, match="itself"):
+        await union._mv("m/a", "s/new", recursive=True)
+    assert (tmp_path / "a/x").read_text() == "1"
+
+    # Also when wrapped in WrapperFileSystem
+    wrapped = WrapperFileSystem(union, asynchronous=True)
+    await wrapped._mv("m/a/x", "s/x")
+    assert (tmp_path / "a/x").read_text() == "1"
+
+    # Also with WrapperFileSystem's own mounts aliasing the wrapped folder
+    base = DirFileSystem(tmp_path.as_posix(), LocalFileSystem())
+    sub = DirFileSystem((tmp_path / "a").as_posix(), LocalFileSystem())
+    w = WrapperFileSystem(base, asynchronous=True)
+    w.mount("/s", fs=sub)
+    await w._mv("a/x", "/s/x")
+    assert (tmp_path / "a/x").read_text() == "1"
+
+    # Also with two mounts sharing the same in-memory filesystem object
+    mem = IsolatedMemoryFileSystem()
+    mem.pipe_file("/a/x", b"1")
+    aliased_mem = UnionFileSystem({"m": mem, "s": mem}, asynchronous=True)
+    await aliased_mem._mv("m/a/x", "s/a/x")
+    assert mem.cat_file("/a/x") == b"1"
+    with pytest.raises(OSError, match="itself"):
+        await aliased_mem._mv("m/a", "s/a/new", recursive=True)
+    assert mem.cat_file("/a/x") == b"1"

@@ -153,3 +153,55 @@ def test_first_access_waits_for_initialization(mem) -> None:
     seen.append(mem.exists("/root/init.txt"))
     t.join()
     assert seen == [True]
+
+
+async def test_wrapper_mount_aware_mv_copy_put_get_rmdir_du_modified_checksum(tmp_path) -> None:
+    """Regression test for #21: mv, copy, put_file, get_file, rmdir, du, modified, checksum."""
+    from upathtools.filesystems import IsolatedMemoryFileSystem
+
+    base = IsolatedMemoryFileSystem()
+    other = IsolatedMemoryFileSystem()
+    base.pipe_file("/report.txt", b"R")
+    other.pipe_file("/m.txt", b"M")
+    other.pipe_file("/sub/x", b"X")
+    other.mkdir("/empty_sub")
+
+    w = WrapperFileSystem(base, asynchronous=True)
+    w.mount("/data", fs=other)
+
+    # mv from base into a mount writes to the mounted fs, not hidden under base
+    await w._mv("/report.txt", "/data/report.txt")
+    assert not base.exists("/report.txt")
+    assert not base.exists("/data/report.txt")
+    assert other.cat_file("/report.txt") == b"R"
+    assert "/data/report.txt" in await w._find("/")
+
+    # mv within a mount
+    await w._mv("/data/m.txt", "/data/n.txt")
+    assert not other.exists("/m.txt")
+    assert other.cat_file("/n.txt") == b"M"
+
+    # copy from a mount to base
+    await w._copy("/data/n.txt", "/out.txt")
+    assert base.cat_file("/out.txt") == b"M"
+
+    # put_file / get_file on a mount
+    local_in = tmp_path / "in.txt"
+    local_in.write_bytes(b"UPLOADED")
+    await w._put_file(str(local_in), "/data/up.txt")
+    assert other.cat_file("/up.txt") == b"UPLOADED"
+
+    local_out = tmp_path / "out.txt"
+    await w._get_file("/data/up.txt", str(local_out))
+    assert local_out.read_bytes() == b"UPLOADED"
+
+    # du on a mount returns actual size, not 0
+    assert await w._du("/data") == len(b"R") + len(b"M") + len(b"X") + len(b"UPLOADED")
+
+    # rmdir on a mount removes empty dir inside the mounted fs
+    await w._rmdir("/data/empty_sub")
+    assert not other.exists("/empty_sub")
+
+    # modified / checksum route to mounted fs
+    assert await w._modified("/data/n.txt") is not None
+    assert await w._checksum("/data/n.txt") is not None
