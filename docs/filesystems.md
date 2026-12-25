@@ -119,6 +119,9 @@ sections = fs.ls("/", detail=False)  # with a "# Guide" H1: ['Guide']
 intro = fs.cat_file("Guide/Introduction")  # the "## Introduction" section, as bytes
 ```
 
+A header that is repeated below the same parent gets a number (`Usage`, `Usage (2)`), and a slash
+in a header is written as `%2F` (`Input%2FOutput`).
+
 ### TreeSitterFileSystem, OpenAPIFileSystem, JsonSchemaFileSystem
 
 Browse the structure of source files (classes, functions), OpenAPI specs (paths, operations,
