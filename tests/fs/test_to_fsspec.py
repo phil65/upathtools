@@ -122,6 +122,8 @@ def test_fsspec_class_for_caches_per_class_and_protocol() -> None:
 
 
 def test_to_fsspec_sync_uses_runner_loop_never_fsspec_io_thread(runner: LoopRunner) -> None:
+    # Other tests may have started fsspec's thread already: only a new one counts.
+    before = set(threading.enumerate())
     core = MemoryFS()
     fs = to_fsspec(core, runner=runner)
 
@@ -129,10 +131,10 @@ def test_to_fsspec_sync_uses_runner_loop_never_fsspec_io_thread(runner: LoopRunn
     assert fs.core_fs is core
     assert fs.loop is runner.loop
     assert fs.loop is not fsspec_asyn.loop[0]
-    assert "fsspecIO" not in {t.name for t in threading.enumerate()}
 
     fs.pipe_file("/hello.txt", b"hello world")
     assert fs.cat_file("/hello.txt") == b"hello world"
+    assert "fsspecIO" not in {t.name for t in set(threading.enumerate()) - before}
     assert fs.cat_file("/hello.txt", start=6, end=11) == b"world"
     assert fs.exists("/hello.txt")
     assert fs.isfile("/hello.txt")
