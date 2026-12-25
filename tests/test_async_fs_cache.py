@@ -8,6 +8,7 @@ from typing import Any
 import fsspec
 from fsspec.asyn import AsyncFileSystem
 import pytest
+from upath import UPath
 
 from upathtools import AsyncUPath
 from upathtools.async_ops import get_async_fs
@@ -83,8 +84,6 @@ async def test_protocol_fs_reused_within_a_loop(loopbound_protocol: str) -> None
 @pytest.mark.parametrize("option", ["asynchronous", "skip_instance_cache"])
 async def test_protocol_fs_with_own_async_options(loopbound_protocol: str, option: str) -> None:
     """Storage options that get_async_fs sets itself don't clash (TypeError before)."""
-    from upath import UPath
-
     path = UPath(f"{loopbound_protocol}://x", **{option: True})
     fs = await get_async_fs(path)
     assert isinstance(fs, LoopBoundFS)
@@ -134,7 +133,6 @@ async def test_overlay_path_uses_its_instance() -> None:
 
 
 async def test_memory_path_uses_its_instance() -> None:
-    from upath import UPath
 
     from upathtools import read_path
 
@@ -148,7 +146,6 @@ async def test_memory_path_uses_its_instance() -> None:
 
 def test_bound_loop_bound_fs_is_rebuilt_per_loop(loopbound_protocol: str) -> None:
     """An HTTP-style fs bound to a path is still made per loop, from its own options."""
-    from upath import UPath
 
     async def make() -> LoopBoundFS:
         return LoopBoundFS(token="secret", asynchronous=True)
@@ -178,7 +175,6 @@ def test_combined_fs_over_a_loop_bound_fs_is_rebuilt_per_loop() -> None:
     Before, the copy reused the original inner instances: bound to the first loop.
     """
     from fsspec.implementations.dirfs import DirFileSystem
-    from upath import UPath
 
     async def make() -> LoopBoundFS:
         return LoopBoundFS(asynchronous=True, skip_instance_cache=True)
@@ -205,6 +201,80 @@ def test_combined_fs_over_a_loop_bound_fs_is_rebuilt_per_loop() -> None:
     assert asyncio.run(read()) == (b"ok", b"ok", b"ok")
 
 
+def _bound_path(fs: AsyncFileSystem, path: str) -> UPath:
+    upath = UPath("memory://", path)
+    upath._fs_cached = fs  # ty: ignore[invalid-assignment]
+    return upath
+
+
+def test_loop_copies_have_the_mounts_of_their_filesystem() -> None:
+    """Mounts are added after the constructor; a copy that already exists follows them."""
+    from fsspec.implementations.dirfs import DirFileSystem
+
+    from upathtools import read_path
+    from upathtools.filesystems.base import WrapperFileSystem
+
+    async def make() -> LoopBoundFS:
+        return LoopBoundFS(asynchronous=True, skip_instance_cache=True)
+
+    def create() -> tuple[WrapperFileSystem, UnionFileSystem]:
+        wrapper = WrapperFileSystem(asyncio.run(make()))
+        return wrapper, UnionFileSystem({"w": wrapper})
+
+    (wrapper, union), (other, other_union) = create(), create()
+    mem = IsolatedMemoryFileSystem()
+    mem.pipe_file("/f.txt", b"registered")
+
+    async def read(fs: AsyncFileSystem, path: str) -> bytes:
+        return await (await get_async_fs(_bound_path(fs, path)))._cat_file(path)
+
+    async def check() -> None:
+        assert await read(wrapper, "/x") == b"ok"  # the copies exist now
+        assert await read(union, "/w/x") == b"ok"
+        wrapper.mount("/notes/a.txt", content="mounted")
+        wrapper.mount("/mem", fs=mem)
+        wrapper.mount("/bound", fs=await asyncio.to_thread(asyncio.run, make()))
+        union.register("m", mem)
+        for fs, prefix in ((wrapper, ""), (union, "/w")):
+            assert await read(fs, f"{prefix}/notes/a.txt") == b"mounted"
+            assert await read(fs, f"{prefix}/mem/f.txt") == b"registered"
+            assert await read(fs, f"{prefix}/bound/x") == b"ok"
+        assert await read_path(_bound_path(union, "/m/f.txt")) == "registered"
+        # another instance with equal arguments has other mounts
+        assert not (await get_async_fs(_bound_path(other, "/"))).mounts()
+        assert (await get_async_fs(_bound_path(other_union, "/"))).list_mount_points() == ["w"]
+        assert await read(other_union, "/w/notes/a.txt") == b"ok"
+        inner = DirFileSystem(path="/notes", fs=wrapper, asynchronous=True)
+        other_inner = DirFileSystem(path="/notes", fs=other, asynchronous=True)
+        assert await read(inner, "a.txt") == b"mounted"
+        assert await read(other_inner, "a.txt") == b"ok"
+        for mounted in ("/notes/a.txt", "/mem", "/bound"):
+            wrapper.unmount(mounted)
+        union.unregister("m")
+        assert await read(wrapper, "/notes/a.txt") == b"ok"
+        assert (await get_async_fs(_bound_path(union, "/"))).list_mount_points() == ["w"]
+
+    asyncio.run(check())
+    asyncio.run(check())
+
+
+async def test_first_access_through_a_loop_copy() -> None:
+    from upathtools.filesystems.base import WrapperFileSystem
+
+    calls: list[AsyncFileSystem] = []
+
+    def init(fs: WrapperFileSystem) -> None:
+        calls.append(fs)
+        fs.mount("/a.txt", content="mounted")
+
+    wrapper = WrapperFileSystem(LoopBoundFS(asynchronous=True), on_first_access=init)
+    for _ in range(2):
+        copy = await get_async_fs(_bound_path(wrapper, "/a.txt"))
+        assert await copy._cat_file("/a.txt") == b"mounted"
+    assert await wrapper._cat_file("/a.txt") == b"mounted"
+    assert calls == [wrapper]
+
+
 async def test_is_loop_bound() -> None:
     from fsspec.implementations.dirfs import DirFileSystem
 
@@ -229,7 +299,6 @@ async def test_is_loop_bound() -> None:
 
 
 async def test_loop_cache_is_bounded_lru(loopbound_protocol: str) -> None:
-    from upath import UPath
 
     from upathtools import async_ops
 

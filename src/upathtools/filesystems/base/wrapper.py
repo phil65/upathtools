@@ -13,7 +13,7 @@ from fsspec.implementations.local import LocalFileSystem
 from upath.registry import get_upath_class
 
 from upathtools.async_helpers import sync_wrapper
-from upathtools.async_ops import _has_async_impl, is_loop_bound, to_async_fs
+from upathtools.async_ops import _for_running_loop, _has_async_impl, is_loop_bound, to_async_fs
 from upathtools.async_upath import AsyncUPath
 from upathtools.filesystems.base.protocols import (
     SupportsChecksum,
@@ -348,6 +348,21 @@ class WrapperFileSystem(AsyncFileSystem):
         result.update(self._fs_mounts)
         return result
 
+    def _update_loop_copy(self, copy: WrapperFileSystem) -> None:
+        """Give the copy for the running event loop the current mounts."""
+        self._ensure_initialized()  # can add mounts; once, not again for the copy
+        copy._initialized = copy._init_done = True
+        copy._content_mounts = dict(self._content_mounts)
+        copy._fs_mounts = {
+            path: FilesystemMount(path=path, fs=_for_running_loop(mount.fs))
+            for path, mount in self._fs_mounts.items()
+        }
+
+    def _is_virtual_directory(self, path: str) -> bool:
+        """Whether there are mounts below the path."""
+        prefix = _normalize_mount_path(path).rstrip("/") + "/"
+        return any(m.startswith(prefix) for m in (*self._content_mounts, *self._fs_mounts))
+
     # Callback helpers
 
     async def _apply_info_callback(self, info: dict[str, Any]) -> dict[str, Any]:
@@ -417,12 +432,18 @@ class WrapperFileSystem(AsyncFileSystem):
             return {"name": mount.path, "type": "file", "size": len(mount.content)}
         if mount_type == "fs":
             assert isinstance(mount, FilesystemMount)
-            info = await mount.fs._info(relative, **kwargs)
+            fs, target = mount.fs, relative
+        else:
+            fs, target = self.fs, path
+        try:
+            info = await fs._info(target, **kwargs)
+        except FileNotFoundError:
+            if not self._is_virtual_directory(path):
+                raise
+            info = {"name": _normalize_mount_path(path), "type": "directory", "size": 0}
+        if mount_type == "fs":
             # Rewrite the name to use our mount path, in a copy: the dict may be cached
             info = {**info, "name": _normalize_mount_path(path)}
-            return await self._apply_info_callback(info)
-
-        info = await self.fs._info(path, **kwargs)
         return await self._apply_info_callback(info)
 
     @overload
@@ -446,16 +467,19 @@ class WrapperFileSystem(AsyncFileSystem):
             msg = f"Not a directory: {path}"
             raise NotADirectoryError(msg)
 
+        fs, target, prefix = self.fs, path, None
         if mount_type == "fs":
             assert isinstance(mount, FilesystemMount)
-            raw = await mount.fs._ls(relative, detail=detail, **kwargs)
-            prefix: str | None = mount.path
-        else:
-            raw = await self.fs._ls(path, detail=detail, **kwargs)
-            prefix = None
-
+            fs, target, prefix = mount.fs, relative, mount.path
         # Merge in virtual entries from mounts (paths already in the listing win)
         virtual = self._get_virtual_entries_for_path(path, detail=detail)
+        try:
+            raw = await fs._ls(target, detail=detail, **kwargs)
+        except FileNotFoundError:
+            if not virtual:
+                raise
+            raw = []
+
         if detail:
             infos: list[dict[str, Any]] = list(raw)
             if prefix is not None:
@@ -554,19 +578,11 @@ class WrapperFileSystem(AsyncFileSystem):
 
         if mount_type == "content":
             return False  # Content mounts are files
-
+        if self._is_virtual_directory(path):
+            return True
         if mount_type == "fs":
             assert isinstance(mount, FilesystemMount)
             return await mount.fs._isdir(relative, **kwargs)
-
-        # Also check if path is a virtual directory (has mounts underneath)
-        normalized = _normalize_mount_path(path)
-        for mount_path in self._content_mounts:
-            if mount_path.startswith(normalized + "/"):
-                return True
-        for mount_path in self._fs_mounts:
-            if mount_path.startswith(normalized + "/"):
-                return True
 
         return await self.fs._isdir(path, **kwargs)
 
@@ -574,21 +590,11 @@ class WrapperFileSystem(AsyncFileSystem):
         self._ensure_initialized()
         mount_type, mount, relative = self._resolve_mount(path)
 
-        if mount_type == "content":
+        if mount_type == "content" or self._is_virtual_directory(path):
             return True
-
         if mount_type == "fs":
             assert isinstance(mount, FilesystemMount)
             return await mount.fs._exists(relative, **kwargs)
-
-        # Also check if path is a virtual directory (has mounts underneath)
-        normalized = _normalize_mount_path(path)
-        for mount_path in self._content_mounts:
-            if mount_path.startswith(normalized + "/"):
-                return True
-        for mount_path in self._fs_mounts:
-            if mount_path.startswith(normalized + "/"):
-                return True
 
         return await self.fs._exists(path, **kwargs)
 

@@ -9,7 +9,7 @@ from fsspec.implementations.local import LocalFileSystem
 from fsspec.spec import AbstractFileSystem
 
 from upathtools.async_helpers import sync_wrapper
-from upathtools.async_ops import is_loop_bound, to_async_fs
+from upathtools.async_ops import _for_running_loop, is_loop_bound, to_async_fs
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
 from upathtools.filesystems.base.protocols import SupportsRmdir
 
@@ -425,6 +425,10 @@ class UnionFileSystem(BaseAsyncFileSystem[UnionPath, UnionInfo]):
         if fs is self:
             raise IsADirectoryError(rpath)
         await fs._get_file(inner_path, lpath, **kwargs)
+
+    def _update_loop_copy(self, copy: UnionFileSystem) -> None:
+        """Give the copy for the running event loop the current mount points."""
+        copy.filesystems = _for_running_loop(self.filesystems)
 
     def register(
         self, name: str, filesystem: AbstractFileSystem | JoinablePathLike, *, replace: bool = False

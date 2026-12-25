@@ -7,7 +7,7 @@ import os
 import posixpath
 import re
 import threading
-from typing import TYPE_CHECKING, Any, Literal, TypeGuard, overload
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeGuard, overload
 import weakref
 
 from fsspec.asyn import AsyncFileSystem
@@ -71,25 +71,56 @@ def _fs_for_protocol(protocol: str, storage_options: Mapping[str, Any]) -> Async
 
 
 def _fs_like(fs: AsyncFileSystem) -> AsyncFileSystem:
-    """A copy of a loop-bound filesystem for the running loop, from its own arguments."""
+    """A copy of a loop-bound filesystem for the running loop, from its own arguments.
+
+    A filesystem that can change later (mounts) implements `_update_loop_copy(copy)`. It is
+    called every time, so that a copy made earlier follows the changes.
+    """
     from fsspec.utils import tokenize
 
     cls = type(fs)
     args = getattr(fs, "storage_args", ())
     options = {k: v for k, v in getattr(fs, "storage_options", {}).items() if k not in _OWN_OPTIONS}
-    key = tokenize("instance", cls, *args, **options)
+    # Equal arguments don't mean equal mounts
+    key = tokenize("instance", cls, *args, *_mutable_ids((fs, args, options)), **options)
+    # The filesystems it combines or wraps (a union's mounts, a dirfs's target):
+    # the loop-bound ones need their copies for this loop too.
+    args, options = _for_running_loop(args), _for_running_loop(options)
 
     def create() -> AsyncFileSystem:
-        # The filesystems it combines or wraps (a union's mounts, a dirfs's target):
-        # the loop-bound ones need their copies for this loop too.
-        return cls(
-            *_for_running_loop(args),
-            asynchronous=True,
-            skip_instance_cache=True,
-            **_for_running_loop(options),
-        )
+        return cls(*args, asynchronous=True, skip_instance_cache=True, **options)
 
-    return _fs_for_loop(key, create)
+    copy = _fs_for_loop(key, create)
+    if _is_mutable(fs):
+        copy.__dict__["_loop_copy_of"] = fs  # alive as long as its id is in a key
+        fs._update_loop_copy(copy)
+    return copy
+
+
+class _Mutable(Protocol):
+    def _update_loop_copy(self, copy: Any) -> None: ...
+
+
+def _is_mutable(fs: fsspec.AbstractFileSystem) -> TypeGuard[_Mutable]:
+    # looked up on the class: some filesystems pass unknown attributes to a wrapped one
+    return hasattr(type(fs), "_update_loop_copy")
+
+
+def _mutable_ids(value: Any) -> list[int]:
+    """Ids of the filesystems in `value` that implement `_update_loop_copy`."""
+    import fsspec
+
+    match value:
+        case fsspec.AbstractFileSystem():
+            own = [id(value)] if _is_mutable(value) else []
+            nested = (getattr(value, "storage_args", ()), getattr(value, "storage_options", {}))
+            return own + _mutable_ids(nested)
+        case dict():
+            return _mutable_ids(list(value.values()))
+        case list() | tuple():
+            return [found for item in value for found in _mutable_ids(item)]
+        case _:
+            return []
 
 
 def _for_running_loop(value: Any) -> Any:
