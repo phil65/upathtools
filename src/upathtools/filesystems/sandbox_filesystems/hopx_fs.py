@@ -1,6 +1,8 @@
 """HopX async filesystem implementation for upathtools."""
 
+import errno
 import logging
+import os
 from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
 from upathtools.async_helpers import sync_wrapper
@@ -231,9 +233,19 @@ class HopXFS(BaseAsyncFileSystem[HopXPath, HopXInfo]):
             raise OSError(msg) from exc
 
     async def _rmdir(self, path: str, **kwargs: Any) -> None:
-        """Remove a directory."""
+        """Remove an empty directory."""
         await self.set_session()
         sandbox = await self._get_sandbox()
+        if not await sandbox.files.exists(path):
+            raise FileNotFoundError(path)
+        try:
+            entries = await sandbox.files.list(path)
+        except Exception as exc:
+            if "not found" in str(exc).lower() or "no such file" in str(exc).lower():
+                raise FileNotFoundError(path) from exc
+            raise NotADirectoryError(path) from exc
+        if entries:
+            raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), path)
 
         try:
             await sandbox.files.remove(path)
@@ -243,8 +255,7 @@ class HopXFS(BaseAsyncFileSystem[HopXPath, HopXInfo]):
             if "not a directory" in str(exc).lower():
                 raise NotADirectoryError(path) from exc
             if "not empty" in str(exc).lower():
-                msg = f"Directory not empty: {path}"
-                raise OSError(msg) from exc
+                raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), path) from exc
             msg = f"Failed to remove directory {path}: {exc}"
             raise OSError(msg) from exc
 

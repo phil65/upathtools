@@ -1,7 +1,9 @@
 """Vercel async filesystem implementation for upathtools."""
 
 from contextlib import contextmanager
+import errno
 import logging
+import os
 from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
 from upathtools.async_helpers import sync_wrapper
@@ -331,13 +333,15 @@ class VercelFS(BaseAsyncFileSystem[VercelPath, VercelInfo]):
             await sandbox.fs.remove(path)
 
     async def _rmdir(self, path: str, **kwargs: Any) -> None:
-        """Remove directory."""
+        """Remove an empty directory."""
         await self.set_session()
         sandbox = await self._get_sandbox()
         if not await sandbox.fs.exists(path):
             raise FileNotFoundError(path)
         if not await sandbox.fs.is_dir(path):
             raise NotADirectoryError(path)
+        if await self._ls(path, detail=False):
+            raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), path)
         with _translate_errors(path, "remove directory"):
             await sandbox.fs.remove(path, recursive=True)
 

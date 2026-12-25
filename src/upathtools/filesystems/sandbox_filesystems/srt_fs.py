@@ -7,6 +7,7 @@ with configurable network and filesystem restrictions.
 import asyncio
 import base64
 import contextlib
+import errno
 import json
 import os
 from pathlib import Path
@@ -290,14 +291,16 @@ class SRTFS(BaseAsyncFileSystem[SRTPath, SRTInfo]):
             raise OSError(f"Failed to remove file {path}: {stderr}")
 
     async def _rmdir(self, path: str, **kwargs: Any) -> None:
-        """Remove a directory."""
-        provider = self._get_command_provider()
-        rm_cmd = provider.get_command("remove_path")
-        command = rm_cmd.create_command(path, recursive=True)
+        """Remove an empty directory."""
+        command = f"rmdir -- {shlex.quote(path)}"
         _stdout, stderr, exit_code = await self._run_command(command)
         if exit_code != 0:
             if "No such file or directory" in stderr:
-                raise FileNotFoundError(path)
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+            if "Not a directory" in stderr:
+                raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), path)
+            if "not empty" in stderr.lower():
+                raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), path)
             raise OSError(f"Failed to remove directory {path}: {stderr}")
 
     async def _exists(self, path: str, **kwargs: Any) -> bool:
