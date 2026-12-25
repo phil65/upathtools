@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from glob import has_magic
 import inspect
 from itertools import groupby
+import os
+from pathlib import Path
 import posixpath
 import sys
 import threading
@@ -71,6 +73,175 @@ def _normalize(path: str) -> str:
 def _is_inside(path: str, directories: set[str]) -> bool:
     """Whether one of the normalized directories contains the normalized path."""
     return path != "/" and ("/" in directories or _has_parent(path, directories))
+
+
+def _resolve_identity(fs: AbstractFileSystem, path: str) -> tuple[str, Any, str]:
+    """Resolve (fs, path) to a canonical physical location for move safety checks."""
+    from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
+    from fsspec.implementations.dirfs import DirFileSystem
+
+    from upathtools.filesystems.combining_filesystems.union_fs import UnionFileSystem
+
+    seen: set[int] = set()
+    cur_fs: Any = fs
+    cur_path = path
+    while id(cur_fs) not in seen:
+        seen.add(id(cur_fs))
+        if isinstance(cur_fs, WrapperFileSystem):
+            mount_type, mount, relative = cur_fs._resolve_mount(cur_path)
+            if mount_type == "content":
+                assert isinstance(mount, ContentMount)
+                return ("content", id(mount), mount.path)
+            if mount_type == "fs":
+                assert isinstance(mount, FilesystemMount)
+                cur_fs, cur_path = mount.fs, relative
+                continue
+            cur_fs = cur_fs.fs
+            continue
+        if isinstance(cur_fs, UnionFileSystem):
+            try:
+                inner_fs, inner_path = cur_fs._get_fs_and_path(cur_path)
+            except ValueError:
+                break
+            if inner_fs is cur_fs:
+                break
+            cur_fs, cur_path = inner_fs, inner_path
+            continue
+        if isinstance(cur_fs, AsyncFileSystemWrapper):
+            cur_fs = cur_fs.sync_fs
+            continue
+        if isinstance(cur_fs, DirFileSystem):
+            try:
+                cur_path = cur_fs._join(cur_path)
+            except ValueError:
+                break
+            cur_fs = cur_fs.fs
+            continue
+        break
+
+    if isinstance(cur_fs, LocalFileSystem):
+        stripped = cur_fs._strip_protocol(cur_path)
+        real = os.path.normcase(os.path.realpath(stripped)).replace("\\", "/")
+        return ("local", None, real.rstrip("/") or "/")
+
+    stripped = cur_fs._strip_protocol(cur_path)
+    return ("fs", id(cur_fs), _normalize(stripped))
+
+
+async def _checked_copy_and_remove(
+    fs: AsyncFileSystem,
+    source: str,
+    target: str,
+    *,
+    recursive: bool,
+    maxdepth: int | None = None,
+    batch_size: int | None = None,
+    on_error: str | None = None,
+    **kwargs: Any,
+) -> None:
+    """Copy to the same paths as `_copy()`, and remove what has arrived.
+
+    Guards against moving a path onto itself or into itself, including across
+    aliased mounts (e.g. two mounts pointing into the same local folder or
+    sharing the same underlying filesystem instance).
+    """
+    if fs._strip_protocol(source) == fs._strip_protocol(target):
+        return
+    # A name can have wildcard characters itself
+    is_literal = has_magic(source) and await fs._exists(source)
+    is_pattern = has_magic(source) and not is_literal
+    batch_size = batch_size or fs.batch_size
+
+    async def expand() -> list[str]:
+        literal = {"assume_literal": True} if is_literal else {}
+        return await fs._expand_path([source], recursive=recursive, maxdepth=maxdepth, **literal)
+
+    paths = await expand()
+    if not recursive:
+        paths = [path for path in paths if not await fs._isdir(path)]
+        if not paths:
+            msg = f"Cannot move a directory without recursive=True: {source}"
+            raise IsADirectoryError(msg)
+    if is_pattern:
+        into = len(paths) == 1
+    else:
+        is_dir = target.endswith("/") or await fs._isdir(target)
+        into = is_dir and not source.endswith("/")
+    if into and "/" not in (name := common_prefix(paths)):  # `other_paths` drops the name
+        targets = other_paths(paths, f"{target.rstrip('/')}/{name}")
+    else:
+        targets = other_paths(paths, target, exists=into)
+
+    stripped = [fs._strip_protocol(path) for path in targets]
+    if stripped == paths:
+        return
+    source_ids = [_resolve_identity(fs, path) for path in paths]
+    target_ids = [_resolve_identity(fs, path) for path in stripped]
+    if target_ids == source_ids:
+        return
+
+    sources = set(paths)
+    normalized = {_normalize(path) for path in paths}
+    for path in map(_normalize, stripped):
+        if path in normalized or (recursive and _is_inside(path, normalized)):
+            msg = f"Cannot move {source} into itself: {target}"
+            raise OSError(msg)
+
+    source_by_space: dict[tuple[str, Any], set[str]] = {}
+    for kind, fs_id, resolved_path in source_ids:
+        source_by_space.setdefault((kind, fs_id), set()).add(resolved_path)
+    for kind, fs_id, resolved_target in target_ids:
+        src_paths = source_by_space.get((kind, fs_id))
+        if src_paths is not None and (
+            resolved_target in src_paths or (recursive and _is_inside(resolved_target, src_paths))
+        ):
+            msg = f"Cannot move {source} into itself: {target}"
+            raise OSError(msg)
+
+    # Directories first, from the top: some filesystems need them for the files
+    parents = {_parent(path) for path in paths}
+
+    def order(pair: tuple[str, str]) -> int:
+        return pair[0].count("/") if pair[0] in parents else sys.maxsize
+
+    for _, group in groupby(sorted(zip(paths, targets, strict=True), key=order), key=order):
+        pairs = list(group)
+        results = await _run_coros_in_chunks(
+            [fs._cp_file(*pair, **kwargs) for pair in pairs],
+            batch_size=batch_size,
+            return_exceptions=True,
+            nofiles=True,
+        )
+        for (path, _), result in zip(pairs, results, strict=True):
+            if isinstance(result, FileNotFoundError) and (path in parents or await fs._isdir(path)):
+                continue
+            if isinstance(result, BaseException):
+                raise result
+
+    if recursive and any(_has_parent(path, sources) for path in {*await expand()} - sources):
+        msg = f"{source} has new files (is {target} a link into it?), so it is not removed"
+        raise OSError(msg)
+    # Not the pattern again: it can match the copies, or what is too deep to be copied
+    if maxdepth is None:
+        # Folders as a whole: files behind links in them have been copied, but stay
+        tops = [path for path in paths if not _has_parent(path, sources)]
+        folders = [path for path in tops if path in parents or await fs._isdir(path)]
+        for path in [path for path in folders if not has_magic(path)]:
+            await fs._rm(path, recursive=True)
+            paths = [p for p in paths if p != path and not p.startswith(f"{path}/")]
+    is_dirs = await _run_coros_in_chunks(
+        [fs._isdir(path) for path in paths], batch_size=batch_size, nofiles=True
+    )
+    directories = {path for path, is_dir in zip(paths, is_dirs, strict=True) if is_dir}
+    await _run_coros_in_chunks(
+        [fs._rm_file(path) for path in paths if path not in directories],
+        batch_size=batch_size,
+        nofiles=True,
+    )
+    if maxdepth is None and isinstance(fs, SupportsRmdir):
+        for path in reversed([p for p in paths if p in directories]):
+            with contextlib.suppress(OSError, NotImplementedError):  # e.g. an object store
+                await fs._rmdir(path)
 
 
 @dataclass(frozen=True)
@@ -636,131 +807,30 @@ class WrapperFileSystem(BufferedWriteFileSystem):
 
     async def _rmdir(self, path: str, **kwargs: Any) -> None:
         self._ensure_initialized()
-        if not isinstance(self.fs, SupportsRmdir):
-            msg = f"{type(self.fs).__name__} does not support rmdir"
+        fs, target = self._write_target(path)
+        if not isinstance(fs, SupportsRmdir):
+            msg = f"{type(fs).__name__} does not support rmdir"
             raise NotImplementedError(msg)
-        await self.fs._rmdir(path, **kwargs)
+        await fs._rmdir(target, **kwargs)
 
     async def _mv(self, path1: str, path2: str, recursive: bool = False, **kwargs: Any) -> None:
         self._ensure_initialized()
+        has_mounts = bool(self._content_mounts or self._fs_mounts)
         # AsyncFileSystemWrapper has a move for every filesystem: fsspec's generic one, which
         # also removes the copies if the target is inside of the source
         is_generic = getattr(type(getattr(self.fs, "sync_fs", None)), "mv", None) is (
             AbstractFileSystem.mv
         )
-        if isinstance(self.fs, SupportsMv) and not is_generic:
+        if not has_mounts and isinstance(self.fs, SupportsMv) and not is_generic:
             await self.fs._mv(path1, path2, recursive=recursive, **kwargs)
             return
         # fsspec's generic move: copy, then remove the source
+        target_fs: AsyncFileSystem = self if has_mounts else self.fs
         if isinstance(path1, str):
-            await self._copy_and_remove(path1, path2, recursive=recursive, **kwargs)
+            await _checked_copy_and_remove(target_fs, path1, path2, recursive=recursive, **kwargs)
         else:
-            await self.fs._copy(path1, path2, **kwargs | {"on_error": "raise"})
-            await self.fs._rm(path1)
-
-    async def _copy_and_remove(
-        self,
-        source: str,
-        target: str,
-        *,
-        recursive: bool,
-        maxdepth: int | None = None,
-        batch_size: int | None = None,
-        on_error: str | None = None,
-        **kwargs: Any,
-    ) -> None:
-        """Copy to the same paths as `_copy()`, and remove what has arrived.
-
-        `_copy(recursive=True)` ignores each FileNotFoundError: it can't copy directories on
-        every filesystem. But the target's directory can be missing too, so `on_error` isn't
-        used here.
-        """
-        fs = self.fs
-        if fs._strip_protocol(source) == fs._strip_protocol(target):
-            return
-        # A name can have wildcard characters itself
-        is_literal = has_magic(source) and await fs._exists(source)
-        is_pattern = has_magic(source) and not is_literal
-        batch_size = batch_size or fs.batch_size
-
-        async def expand() -> list[str]:
-            literal = {"assume_literal": True} if is_literal else {}
-            return await fs._expand_path(
-                [source], recursive=recursive, maxdepth=maxdepth, **literal
-            )
-
-        paths = await expand()
-        if not recursive:
-            paths = [path for path in paths if not await fs._isdir(path)]
-            if not paths:
-                msg = f"Cannot move a directory without recursive=True: {source}"
-                raise IsADirectoryError(msg)
-        if is_pattern:
-            into = len(paths) == 1
-        else:
-            is_dir = target.endswith("/") or await fs._isdir(target)
-            into = is_dir and not source.endswith("/")
-        if into and "/" not in (name := common_prefix(paths)):  # `other_paths` drops the name
-            targets = other_paths(paths, f"{target.rstrip('/')}/{name}")
-        else:
-            targets = other_paths(paths, target, exists=into)
-
-        stripped = [fs._strip_protocol(path) for path in targets]
-        if stripped == paths:
-            return
-        sources = set(paths)
-        normalized = {_normalize(path) for path in paths}
-        for path in map(_normalize, stripped):
-            if path in normalized or (recursive and _is_inside(path, normalized)):
-                msg = f"Cannot move {source} into itself: {target}"
-                raise OSError(msg)
-
-        # Directories first, from the top: some filesystems need them for the files
-        parents = {_parent(path) for path in paths}
-
-        def order(pair: tuple[str, str]) -> int:
-            return pair[0].count("/") if pair[0] in parents else sys.maxsize
-
-        for _, group in groupby(sorted(zip(paths, targets, strict=True), key=order), key=order):
-            pairs = list(group)
-            results = await _run_coros_in_chunks(
-                [fs._cp_file(*pair, **kwargs) for pair in pairs],
-                batch_size=batch_size,
-                return_exceptions=True,
-                nofiles=True,
-            )
-            for (path, _), result in zip(pairs, results, strict=True):
-                if isinstance(result, FileNotFoundError) and (
-                    path in parents or await fs._isdir(path)
-                ):
-                    continue
-                if isinstance(result, BaseException):
-                    raise result
-
-        if recursive and any(_has_parent(path, sources) for path in {*await expand()} - sources):
-            msg = f"{source} has new files (is {target} a link into it?), so it is not removed"
-            raise OSError(msg)
-        # Not the pattern again: it can match the copies, or what is too deep to be copied
-        if maxdepth is None:
-            # Folders as a whole: files behind links in them have been copied, but stay
-            tops = [path for path in paths if not _has_parent(path, sources)]
-            folders = [path for path in tops if path in parents or await fs._isdir(path)]
-            for path in [path for path in folders if not has_magic(path)]:
-                await fs._rm(path, recursive=True)
-                paths = [p for p in paths if p != path and not p.startswith(f"{path}/")]
-        is_dirs = await _run_coros_in_chunks(
-            [fs._isdir(path) for path in paths], batch_size=batch_size, nofiles=True
-        )
-        directories = {path for path, is_dir in zip(paths, is_dirs, strict=True) if is_dir}
-        await _run_coros_in_chunks(
-            [fs._rm_file(path) for path in paths if path not in directories],
-            batch_size=batch_size,
-            nofiles=True,
-        )
-        if maxdepth is None and isinstance(fs, SupportsRmdir):
-            for path in reversed([p for p in paths if p in directories]):
-                with contextlib.suppress(OSError, NotImplementedError):  # e.g. an object store
-                    await fs._rmdir(path)
+            await target_fs._copy(path1, path2, **kwargs | {"on_error": "raise"})
+            await target_fs._rm(path1)
 
     async def _copy(
         self,
@@ -771,6 +841,11 @@ class WrapperFileSystem(BufferedWriteFileSystem):
         **kwargs: Any,
     ) -> None:
         self._ensure_initialized()
+        if self._content_mounts or self._fs_mounts:
+            await AsyncFileSystem._copy(
+                self, path1, path2, recursive=recursive, overwrite=overwrite, **kwargs
+            )
+            return
         await self.fs._copy(path1, path2, recursive=recursive, overwrite=overwrite, **kwargs)
 
     async def _put_file(
@@ -782,7 +857,12 @@ class WrapperFileSystem(BufferedWriteFileSystem):
         **kwargs: Any,
     ) -> None:
         self._ensure_initialized()
-        await self.fs._put_file(lpath, rpath, callback=callback, overwrite=overwrite, **kwargs)
+        fs, target = self._write_target(rpath)
+        try:
+            await fs._put_file(lpath, target, callback=callback, overwrite=overwrite, **kwargs)
+        except NotImplementedError:
+            data = await asyncio.to_thread(Path(lpath).read_bytes)
+            await fs._pipe_file(target, data, overwrite=overwrite)
 
     async def _get_file(
         self,
@@ -793,6 +873,25 @@ class WrapperFileSystem(BufferedWriteFileSystem):
         **kwargs: Any,
     ) -> None:
         self._ensure_initialized()
+        mount_type, mount, relative = self._resolve_mount(rpath)
+        if mount_type == "content":
+            assert isinstance(mount, ContentMount)
+            dst = Path(lpath)
+            if overwrite or not dst.exists():
+                await asyncio.to_thread(dst.write_bytes, mount.content)
+            return
+        if mount_type == "fs":
+            assert isinstance(mount, FilesystemMount)
+            try:
+                await mount.fs._get_file(
+                    relative, lpath, callback=callback, overwrite=overwrite, **kwargs
+                )
+            except NotImplementedError:
+                data = await mount.fs._cat_file(relative)
+                dst = Path(lpath)
+                if overwrite or not dst.exists():
+                    await asyncio.to_thread(dst.write_bytes, data)
+            return
         await self.fs._get_file(rpath, lpath, callback=callback, overwrite=overwrite, **kwargs)
 
     async def _find(
@@ -842,6 +941,10 @@ class WrapperFileSystem(BufferedWriteFileSystem):
         **kwargs: Any,
     ) -> int | dict[str, int]:
         self._ensure_initialized()
+        if self._content_mounts or self._fs_mounts:
+            return await AsyncFileSystem._du(
+                self, path, total=total, maxdepth=maxdepth, withdirs=withdirs, **kwargs
+            )
         return await self.fs._du(path, total=total, maxdepth=maxdepth, withdirs=withdirs, **kwargs)
 
     async def _size(self, path: str, **kwargs: Any) -> int:
@@ -873,17 +976,35 @@ class WrapperFileSystem(BufferedWriteFileSystem):
 
     async def _checksum(self, path: str, **kwargs: Any) -> str:
         self._ensure_initialized()
-        if not isinstance(self.fs, SupportsChecksum):
-            msg = f"{type(self.fs).__name__} does not support checksum"
+        mount_type, mount, relative = self._resolve_mount(path)
+        if mount_type == "content":
+            msg = "Content mounts do not support checksum"
             raise NotImplementedError(msg)
-        return await self.fs._checksum(path, **kwargs)
+        if mount_type == "fs":
+            assert isinstance(mount, FilesystemMount)
+            fs, target = mount.fs, relative
+        else:
+            fs, target = self.fs, path
+        if not isinstance(fs, SupportsChecksum):
+            msg = f"{type(fs).__name__} does not support checksum"
+            raise NotImplementedError(msg)
+        return await fs._checksum(target, **kwargs)
 
     async def _modified(self, path: str, **kwargs: Any) -> Any:
         self._ensure_initialized()
-        if not isinstance(self.fs, SupportsModified):
-            msg = f"{type(self.fs).__name__} does not support modified"
+        mount_type, mount, relative = self._resolve_mount(path)
+        if mount_type == "content":
+            msg = "Content mounts do not support modified"
             raise NotImplementedError(msg)
-        return await self.fs._modified(path, **kwargs)
+        if mount_type == "fs":
+            assert isinstance(mount, FilesystemMount)
+            fs, target = mount.fs, relative
+        else:
+            fs, target = self.fs, path
+        if not isinstance(fs, SupportsModified):
+            msg = f"{type(fs).__name__} does not support modified"
+            raise NotImplementedError(msg)
+        return await fs._modified(target, **kwargs)
 
     # Explicit sync wrappers for commonly used methods
     info = sync_wrapper(_info)

@@ -402,8 +402,22 @@ class UnionFileSystem(BaseAsyncFileSystem[UnionPath, UnionInfo]):
     ) -> None:
         """Remove a file or directory."""
         logger.debug("Removing path: %s (recursive=%s)", path, recursive)
-        fs, inner_path = self._get_fs_and_path(path)
-        await fs._rm(inner_path, recursive=recursive, **kwargs)
+        paths = [path] if isinstance(path, str) else list(path)
+        for p in paths:
+            fs, inner_path = self._get_fs_and_path(p)
+            await fs._rm(inner_path, recursive=recursive, **kwargs)
+
+    async def _mv(self, path1: str, path2: str, recursive: bool = False, **kwargs: Any) -> None:
+        """Move a file or directory safely, guarding against self-moves and aliased mounts."""
+        from upathtools.filesystems.base.wrapper import _checked_copy_and_remove
+
+        if isinstance(path1, str):
+            await _checked_copy_and_remove(self, path1, path2, recursive=recursive, **kwargs)
+        else:
+            await self._copy(path1, path2, recursive=recursive, **kwargs | {"on_error": "raise"})
+            await self._rm(path1, recursive=recursive)
+
+    mv = sync_wrapper(_mv)
 
     async def _cp_file(self, path1: str, path2: str, **kwargs: Any) -> None:
         """Copy a file, possibly between filesystems."""
