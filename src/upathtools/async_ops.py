@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import OrderedDict
+import glob
 import logging
 import os
 import posixpath
@@ -12,6 +13,7 @@ import weakref
 
 from fsspec.asyn import AsyncFileSystem
 from fsspec.implementations.local import LocalFileSystem
+from fsspec.utils import glob_translate
 
 
 if TYPE_CHECKING:
@@ -429,6 +431,30 @@ def _relative(path: str, root: str, is_local: bool) -> str:
     return os.path.normpath(rel) if is_local else rel
 
 
+async def _glob_below(
+    fs: AsyncFileSystem, root: str, pattern: str, *, max_depth: int | None = None
+) -> dict[str, dict[str, Any]]:
+    """Glob relative to a root whose own name may contain wildcard characters (`app/[id]`)."""
+    if not glob.has_magic(root):
+        return await fs._glob(f"{root.rstrip('/')}/{pattern}", maxdepth=max_depth, detail=True)
+    # fs._glob with an escaped root would search everything next to the root as well
+    if "**" in pattern:
+        above = pattern[: pattern.index("**")].count("/")
+        depth = None if max_depth is None else above + max_depth
+    else:
+        depth = pattern.rstrip("/").count("/") + 1
+    stripped = fs._strip_protocol(root)
+    root = (stripped if isinstance(stripped, str) else stripped[0]).rstrip("/")
+    found = await fs._find(root, maxdepth=depth, withdirs=True, detail=True)
+    regex = re.compile(glob_translate(f"{glob.escape(root)}/{pattern}"))
+    dirs_with_slash = pattern.endswith("/") or pattern.rsplit("/", maxsplit=1)[-1] == "**"
+    return {
+        path: info
+        for path, info in sorted(found.items())
+        if regex.match(f"{path}/" if dirs_with_slash and _is_dir(info) else path)
+    }
+
+
 async def _glob_matches(
     path: JoinablePathLike,
     *,
@@ -454,8 +480,7 @@ async def _glob_matches(
         # Only the folder itself: drop recursive wildcards from the pattern
         pattern = "/".join(part for part in pattern.split("/") if part != "**") or "*"
         max_depth = None
-    glob_path = root.rstrip("/") + "/" + pattern
-    found = await fs._glob(glob_path, maxdepth=max_depth, detail=True)
+    found = await _glob_below(fs, root, pattern, max_depth=max_depth)
     matches: list[tuple[str, dict[str, Any]]] = []
     for file_path, info in found.items():
         if file_path.rstrip("/") == root.rstrip("/"):
@@ -645,13 +670,11 @@ async def fsspec_grep(
         return {"error": f"Invalid regex pattern: {e}"}
 
     try:
-        glob_path = f"{path.rstrip('/')}/{file_pattern}"
-
         matches: dict[str, list[dict[str, Any]]] = {}
         total_matches = 0
         total_bytes = 0
 
-        file_infos = await fs._glob(glob_path, detail=True)
+        file_infos = await _glob_below(fs, path, file_pattern)
         file_paths = [
             p
             for p, info in file_infos.items()
