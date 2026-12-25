@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Literal, overload
 
 from fsspec.spec import AbstractFileSystem
 
+from upathtools.async_helpers import sync_wrapper
 from upathtools.async_ops import is_loop_bound, to_async_fs
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
 
@@ -415,6 +416,15 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
         # Normal case: remove from specific filesystem
         norm_path = path.lstrip("/")
         await fs._rm(norm_path, recursive=recursive, **kwargs)
+
+    async def _mv(self, path1: str, path2: str, recursive: bool = False, **kwargs: Any) -> None:
+        """Move a file or directory, but not into itself."""
+        from upathtools.filesystems.base.wrapper import _checked_copy_and_remove, _move_paths
+
+        move = _checked_copy_and_remove if isinstance(path1, str) else _move_paths
+        await move(self, path1, path2, recursive=recursive, **kwargs)
+
+    mv = sync_wrapper(_mv)
 
     async def _cp_file(self, path1: str, path2: str, **kwargs: Any) -> None:
         """Copy a file, possibly between filesystems."""

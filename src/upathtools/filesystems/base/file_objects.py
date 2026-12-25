@@ -132,6 +132,7 @@ class AsyncBufferedFile:
         self._closed = False
         self._loaded = False
         self._dirty = "w" in mode or "x" in mode
+        self._writes = 0
 
     async def _ensure_loaded(self) -> None:
         """Load file content into buffer if not already loaded."""
@@ -256,8 +257,11 @@ class AsyncBufferedFile:
             raise io.UnsupportedOperation(msg)
 
         await self._ensure_loaded()
+        if "a" in self.mode:  # appends wherever the position is
+            self._buffer.seek(0, 2)
         written = self._buffer.write(data)
         self._dirty = True
+        self._writes += 1
         return written
 
     async def writelines(self, lines: list[bytes]) -> None:
@@ -275,8 +279,10 @@ class AsyncBufferedFile:
             return
         if self.writable() and self._dirty:
             content = self._buffer.getvalue()
+            writes = self._writes
             await self.fs._pipe_file(self.path, content, **self.kwargs)
-            self._dirty = False
+            if self._writes == writes:  # nothing was written during the upload
+                self._dirty = False
 
     async def close(self) -> None:
         """Close file, flushing if writable."""

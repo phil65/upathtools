@@ -123,15 +123,12 @@ class AsyncUPath(ProxyUPath):
         await fs._rm_file(self.path)
 
     async def armdir(self) -> None:
-        """Asynchronously remove directory."""
-        try:
-            fs = await self.afs()
-            if isinstance(fs, SupportsRmdir):
-                await fs._rmdir(self.path)
-            else:
-                await asyncio.to_thread(self.rmdir)
-        except Exception:  # noqa: BLE001
-            await asyncio.to_thread(self.rmdir)
+        """Asynchronously remove an empty directory."""
+        fs = await self.afs()
+        if isinstance(fs, SupportsRmdir):
+            await fs._rmdir(self.path)
+        else:
+            await asyncio.to_thread(self.rmdir, recursive=False)
 
     async def aiterdir(self) -> AsyncIterator[Self]:
         """Asynchronously iterate over directory contents."""

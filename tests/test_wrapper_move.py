@@ -6,9 +6,15 @@ from typing import Any
 
 from fsspec.implementations.dirfs import DirFileSystem
 from fsspec.implementations.local import LocalFileSystem
+from fsspec.implementations.memory import MemoryFileSystem
 import pytest
 
-from upathtools.filesystems import IsolatedMemoryFileSystem, UnionFileSystem
+from upathtools.filesystems import (
+    FlatUnionFileSystem,
+    IsolatedMemoryFileSystem,
+    OverlayFileSystem,
+    UnionFileSystem,
+)
 from upathtools.filesystems.base import WrapperFileSystem
 
 
@@ -256,3 +262,73 @@ async def test_two_mounts_of_same_folder_keep_files(tmp_path) -> None:
     with pytest.raises(OSError, match="itself"):
         await aliased_mem._mv("m/a", "s/a/new", recursive=True)
     assert mem.cat_file("/a/x") == b"1"
+
+
+@pytest.fixture(params=["paths", "overlay", "memory"])
+def aliases(request, tmp_path) -> UnionFileSystem:
+    """Two mounts of the same files: `s` is the folder `m/a`."""
+    if request.param == "memory":  # all instances have the same files
+        root = f"/{tmp_path.name}"
+        instances = [MemoryFileSystem(skip_instance_cache=True) for _ in range(2)]
+        mounts = {
+            "m": DirFileSystem(root, instances[0]),
+            "s": DirFileSystem(f"{root}/a", instances[1]),
+        }
+        instances[0].pipe({f"{root}/a/x": b"1", f"{root}/a/sub/y": b"2"})
+        request.addfinalizer(lambda: instances[0].rm(root, recursive=True))  # noqa: PT021
+    else:
+        (tmp_path / "a/sub").mkdir(parents=True)
+        (tmp_path / "a/x").write_text("1")
+        (tmp_path / "a/sub/y").write_text("2")
+        folder = tmp_path.as_posix()
+        mounts = {"m": folder, "s": f"{folder}/a"}
+        if request.param == "overlay":
+            mounts["m"] = OverlayFileSystem([folder, IsolatedMemoryFileSystem()])
+    return UnionFileSystem(mounts, asynchronous=True)
+
+
+ALIASES = [("m/a/x", "s/x"), ("s/x", "m/a/x"), ("m/a", "s/new"), ("m/a", "s/sub")]
+
+
+@pytest.mark.parametrize(("source", "target"), ALIASES)
+@pytest.mark.parametrize("as_list", [False, True])
+async def test_moves_between_two_mounts_of_the_same_files(
+    aliases, source: str, target: str, as_list: bool
+) -> None:
+    recursive = not source.endswith("x")
+    with pytest.raises(OSError, match="into itself") if recursive else nullcontext():
+        if as_list:
+            await aliases._mv([source], target.removesuffix("x"), recursive=recursive)
+        else:
+            await aliases._mv(source, target, recursive=recursive)
+    assert sorted(await aliases._find("m")) == ["m/a/sub/y", "m/a/x"]
+
+
+@pytest.mark.parametrize(("source", "target"), ALIASES[:2])
+def test_path_move_between_two_mounts_of_the_same_files(aliases, source: str, target: str) -> None:
+    fs = UnionFileSystem(aliases.filesystems, asynchronous=False)
+    with pytest.raises(OSError, match="into itself"):
+        fs.get_upath(source).move(fs.get_upath(target))
+    assert sorted(fs.find("m")) == ["m/a/sub/y", "m/a/x"]
+
+
+@pytest.mark.parametrize(("source", "target"), ALIASES[:2])
+@pytest.mark.parametrize("as_async", [False, True])
+async def test_path_amove_between_two_mounts_of_the_same_files(
+    aliases, source: str, target: str, as_async: bool
+) -> None:
+    path = aliases.get_upath(source, as_async=as_async)
+    with pytest.raises(OSError, match="same file"):
+        await path.amove(target)
+    assert await aliases._cat_file("m/a/x") == b"1"
+
+
+@pytest.mark.parametrize("fs_class", [FlatUnionFileSystem, OverlayFileSystem])
+@pytest.mark.parametrize("target", ["/a/new", "/a", "/a/sub"])
+async def test_layered_filesystems_keep_what_is_moved_into_itself(fs_class, target: str) -> None:
+    mem = IsolatedMemoryFileSystem()
+    mem.pipe({"/a/x": b"1", "/a/sub/y": b"2"})
+    fs = fs_class([mem], asynchronous=True)
+    with pytest.raises(OSError, match="into itself") if target != "/a" else nullcontext():
+        await fs._mv("/a", target, recursive=True)
+    assert mem.find("/") == ["/a/sub/y", "/a/x"]

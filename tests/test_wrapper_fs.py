@@ -4,6 +4,8 @@ from typing import Any
 import zipfile
 
 import fsspec
+from fsspec.implementations.dirfs import DirFileSystem
+from fsspec.implementations.local import LocalFileSystem
 from fsspec.implementations.zip import ZipFileSystem
 import pytest
 
@@ -205,3 +207,40 @@ async def test_wrapper_mount_aware_mv_copy_put_get_rmdir_du_modified_checksum(tm
     # modified / checksum route to mounted fs
     assert await w._modified("/data/n.txt") is not None
     assert await w._checksum("/data/n.txt") is not None
+
+
+@pytest.fixture
+def mounts(tmp_path) -> WrapperFileSystem:
+    """A local filesystem with a memory one and a local one mounted, and a virtual file."""
+    for name in ("base", "disk"):
+        for i in range(8):
+            folder = tmp_path / name / "tree" / f"d{i}" / "sub"
+            folder.mkdir(parents=True)
+            (folder / "f.txt").write_text(f"{name}{i}")
+    base = DirFileSystem((tmp_path / "base").as_posix(), LocalFileSystem())
+    wrapper = WrapperFileSystem(base, asynchronous=True)
+    wrapper.mount("/disk", fs=LocalFileSystem(), root=(tmp_path / "disk").as_posix())
+    wrapper.mount("/mem", fs=IsolatedMemoryFileSystem())
+    wrapper.mount("/virtual/deep/readme.txt", content=b"hi")
+    return wrapper
+
+
+TREE = [f"d{i}/sub/f.txt" for i in range(8)]
+
+
+@pytest.mark.parametrize("source", ["tree", "disk/tree", "/disk/tree"])
+@pytest.mark.parametrize("target", ["new", "disk/new", "/disk/new", "mem/new", "/mem/new"])
+@pytest.mark.parametrize("operation", ["_copy", "_mv"])
+async def test_directories_arrive_as_a_whole(
+    mounts, source: str, target: str, operation: str
+) -> None:
+    await getattr(mounts, operation)(source, target, recursive=True)
+    copied = await mounts._find(target)
+    assert [path.split("new/", 1)[1] for path in copied] == TREE
+    assert await mounts._exists(source) is (operation == "_copy")
+
+
+async def test_get_directories_above_mounts(mounts, tmp_path) -> None:
+    out = tmp_path / "out"
+    await mounts._get("/virtual", str(out), recursive=True)
+    assert (out / "deep/readme.txt").read_bytes() == b"hi"

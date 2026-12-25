@@ -1,10 +1,13 @@
 """Filesystem confined to a directory of another filesystem."""
 
+import asyncio
 import os
 from typing import Any, overload
 
 from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
 from fsspec.implementations.dirfs import DirFileSystem
+
+from upathtools.filesystems.base.protocols import SupportsRmdir
 
 
 def _escapes_root(path: str) -> bool:
@@ -45,6 +48,12 @@ class RootedFileSystem(DirFileSystem):
             msg = f"path {path!r} escapes the {self.path!r} root of the filesystem"
             raise ValueError(msg)
         return super()._join(path)
+
+    async def _rmdir(self, path: str, **kwargs: Any) -> None:
+        if isinstance(self.fs, SupportsRmdir):
+            await self.fs._rmdir(self._join(path), **kwargs)
+        else:
+            await asyncio.to_thread(self.rmdir, path)
 
     def open(self, path: str, *args: Any, **kwargs: Any) -> Any:
         # fsspec's async wrapper of a sync filesystem has no file objects of its own:

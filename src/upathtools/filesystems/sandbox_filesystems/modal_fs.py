@@ -1,7 +1,9 @@
 """Modal async filesystem implementation for upathtools."""
 
 from contextlib import contextmanager
+import errno
 import logging
+import os
 from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
 from upathtools.async_helpers import sync_wrapper
@@ -11,7 +13,6 @@ from upathtools.filesystems.sandbox_filesystems._session_lock import SessionLock
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Generator
-    import os
 
     import modal
     from modal import Image
@@ -46,6 +47,7 @@ def _to_info(entry: modal.types.FileInfo) -> ModalInfo:
 def _translate_errors(path: str, operation: str) -> Generator[None]:
     """Map Modal sandbox filesystem errors to standard Python exceptions."""
     from modal.exception import (
+        SandboxFilesystemDirectoryNotEmptyError,
         SandboxFilesystemError,
         SandboxFilesystemIsADirectoryError,
         SandboxFilesystemNotADirectoryError,
@@ -58,6 +60,8 @@ def _translate_errors(path: str, operation: str) -> Generator[None]:
         yield
     except SandboxFilesystemNotFoundError as exc:
         raise FileNotFoundError(path) from exc
+    except SandboxFilesystemDirectoryNotEmptyError as exc:
+        raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), path) from exc
     except SandboxFilesystemIsADirectoryError as exc:
         raise IsADirectoryError(path) from exc
     except SandboxFilesystemNotADirectoryError as exc:
@@ -251,11 +255,13 @@ class ModalFS(BaseAsyncFileSystem[ModalPath, ModalInfo]):
             await sandbox.filesystem.remove.aio(path, recursive=False)
 
     async def _rmdir(self, path: str, **kwargs: Any) -> None:
-        """Remove a directory."""
+        """Remove an empty directory."""
         await self.set_session()
         sandbox = await self._get_sandbox()
+        if not (await self._stat(path)).is_dir():  # `remove` would delete it
+            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), path)
         with _translate_errors(path, "remove directory"):
-            await sandbox.filesystem.remove.aio(path, recursive=True)
+            await sandbox.filesystem.remove.aio(path, recursive=False)
 
     async def _stat(self, path: str) -> modal.types.FileInfo:
         """Get Modal's metadata for a path."""

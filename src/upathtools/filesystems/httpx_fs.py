@@ -897,6 +897,7 @@ class AsyncStreamFile(AbstractAsyncStreamedFile):
         self._stream: AsyncIterator[bytes] | None = None
         self._content_buffer = b""
         self._eof = False
+        self._error: Exception | None = None
         if mode != "rb":
             msg = "Write mode not supported"
             raise ValueError(msg)
@@ -913,6 +914,8 @@ class AsyncStreamFile(AbstractAsyncStreamedFile):
         num = -1 if length is None else int(length)
         if num == 0:
             return b""
+        if self._error is not None:  # the stream ends there, but not the file
+            raise self._error
         if self._eof and not self._content_buffer:
             return b""
         assert self.session
@@ -935,8 +938,12 @@ class AsyncStreamFile(AbstractAsyncStreamedFile):
         if num < 0:
             chunks = [self._content_buffer]
             assert self._stream is not None
-            async for chunk in self._stream:
-                chunks.append(chunk)  # noqa: PERF401
+            try:
+                async for chunk in self._stream:
+                    chunks.append(chunk)  # noqa: PERF401
+            except BaseException as e:
+                self._set_error(e)
+                raise
             self._content_buffer = b""
             self._eof = True
             data = b"".join(chunks)
@@ -959,6 +966,9 @@ class AsyncStreamFile(AbstractAsyncStreamedFile):
                 bytes_needed -= len(chunk)
         except StopAsyncIteration:
             self._eof = True
+        except BaseException as e:
+            self._set_error(e)
+            raise
 
         data = b"".join(result)
         if len(data) <= num:
@@ -969,6 +979,12 @@ class AsyncStreamFile(AbstractAsyncStreamedFile):
         self._content_buffer = data[num:]
         self.loc += num
         return data[:num]
+
+    def _set_error(self, error: BaseException) -> None:
+        """Remember why the stream ended, also for a read that was cancelled."""
+        if not isinstance(error, Exception):
+            error = OSError(f"Reading was interrupted: {self.url}")
+        self._error = error
 
     async def close(self) -> None:
         if self._stream_cm is not None:
