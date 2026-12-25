@@ -124,3 +124,78 @@ async def test_directories_are_created_before_their_files(union, tmp_path, sourc
     assert [(tmp_path / "new" / name).read_text() for name in files] == files
     assert (tmp_path / "new/empty").is_dir()
     assert not (tmp_path / "tree").exists()
+
+
+@pytest.fixture
+def folder(tmp_path) -> UnionFileSystem:
+    """A folder given as a string, with a link from the moved directory to the outside."""
+    for name in ("a/x", "a/sub/y", "a/same", "b/same", "outside/z", "r1", "r[1]"):
+        (tmp_path / name).parent.mkdir(exist_ok=True, parents=True)
+        (tmp_path / name).write_text(name)
+    return UnionFileSystem({"d": tmp_path.as_posix()})
+
+
+def _files(folder) -> list[str]:
+    return sorted(
+        path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [
+        ("d/a", "d/./a"),
+        ("d/a/./sub", "d/a/sub"),
+        ("d/a//sub", "d/a/sub"),
+        ("d/.", "d/b"),
+        ("d/a", "d/link"),  # leads into the source
+    ],
+)
+async def test_other_names_of_the_source_keep_it(
+    folder, tmp_path, source: str, target: str
+) -> None:
+    (tmp_path / "link").symlink_to("a")
+    files = _files(tmp_path)
+    with pytest.raises(OSError, match=r"itself|link"):
+        await WrapperFileSystem(folder, asynchronous=True)._mv(source, target, recursive=True)
+    assert set(files) <= set(_files(tmp_path))
+
+
+@pytest.mark.parametrize("target", ["new", "b"])
+async def test_moving_the_root_keeps_it(folder, tmp_path, target: str) -> None:
+    files = _files(tmp_path)
+    fs = WrapperFileSystem(folder.filesystems["d"], asynchronous=True)
+    with pytest.raises(OSError, match="itself"):
+        await fs._mv("", target, recursive=True)
+    assert _files(tmp_path) == files
+
+
+async def test_moving_a_pattern_leaves_the_files_behind_links(folder, tmp_path) -> None:
+    (tmp_path / "a/link").symlink_to("../outside")
+    await WrapperFileSystem(folder, asynchronous=True)._mv("d/a/*", "d/new", recursive=True)
+    assert (tmp_path / "outside/z").read_text() == "outside/z"
+    assert (tmp_path / "new/link/z").read_text() == "outside/z"
+    assert not list((tmp_path / "a").iterdir())
+
+
+async def test_top_level_directory_goes_into_an_existing_one(folder, tmp_path) -> None:
+    fs = WrapperFileSystem(folder.filesystems["d"], asynchronous=True)
+    await fs._mv("a", "b", recursive=True)
+    assert (tmp_path / "b/same").read_text() == "b/same"
+    assert (tmp_path / "b/a/same").read_text() == "a/same"
+
+
+async def test_name_with_wildcard_characters(folder, tmp_path) -> None:
+    await WrapperFileSystem(folder, asynchronous=True)._mv("d/r[1]", "d/b")
+    assert (tmp_path / "b/r[1]").read_text() == "r[1]"
+    assert (tmp_path / "r1").exists()
+    assert not (tmp_path / "r[1]").exists()
+
+
+async def test_move_into_itself_of_a_sync_filesystem_keeps_the_source() -> None:
+    memory = IsolatedMemoryFileSystem()
+    memory.pipe_file("/a/x", b"1")
+    fs = WrapperFileSystem(memory, asynchronous=True)
+    with pytest.raises(OSError, match="itself"):
+        await fs._mv("/a", "/a/new", recursive=True)
+    assert memory.cat_file("/a/x") == b"1"
