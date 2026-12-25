@@ -144,11 +144,7 @@ class AsyncUPath(ProxyUPath):
                 entry_path = str(entry)
 
             if entry_path and entry_path != self.path:
-                yield self._from_upath(
-                    type(self.__wrapped__)(
-                        entry_path, protocol=self.protocol, **self.storage_options
-                    )
-                )
+                yield self.with_segments(entry_path)
 
     async def aglob(
         self, pattern: str, *, case_sensitive: bool | None = None
@@ -172,9 +168,8 @@ class AsyncUPath(ProxyUPath):
         for match_path in matches:
             if isinstance(match_path, dict):
                 match_path = match_path.get("name", match_path.get("path", ""))
-            yield self._from_upath(
-                type(self.__wrapped__)(match_path, protocol=self.protocol, **self.storage_options)
-            )
+            if match_path:
+                yield self.with_segments(match_path)
 
     def arglob(self, pattern: str, *, case_sensitive: bool | None = None) -> AsyncIterator[Self]:
         """Asynchronously recursively glob for paths matching pattern."""

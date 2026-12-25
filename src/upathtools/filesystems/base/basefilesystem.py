@@ -731,7 +731,9 @@ class BaseAsyncFileSystem[TPath: UPath, TInfoDict: Mapping[str, Any] = dict[str,
         Returns:
             AsyncBufferedFile instance supporting read/write/seek operations
         """
-        return AsyncBufferedFile(self, path, mode=mode, **kwargs)
+        file = AsyncBufferedFile(self, path, mode=mode, **kwargs)
+        await file._ensure_loaded()
+        return file
 
     @overload
     async def list_root_async(self, detail: Literal[False]) -> list[str]: ...

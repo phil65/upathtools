@@ -131,21 +131,31 @@ class AsyncBufferedFile:
         self._buffer = io.BytesIO()
         self._closed = False
         self._loaded = False
+        self._dirty = "w" in mode or "x" in mode
 
     async def _ensure_loaded(self) -> None:
         """Load file content into buffer if not already loaded."""
         if self._loaded:
             return
-        if "r" in self.mode or "a" in self.mode or "+" in self.mode:
+        if "x" in self.mode:
+            if await self.fs._exists(self.path):
+                raise FileExistsError(self.path)
+            self._dirty = True
+        elif "w" in self.mode:
+            # Write modes truncate existing content; do not load it.
+            self._dirty = True
+        elif "r" in self.mode or "a" in self.mode:
             try:
                 content = await self.fs._cat_file(self.path, **self.kwargs)
+            except FileNotFoundError:
+                if "a" not in self.mode:
+                    raise
+                # Append on a missing file creates it on flush/close.
+                self._dirty = True
+            else:
                 self._buffer = io.BytesIO(content)
                 if "a" in self.mode:
                     self._buffer.seek(0, 2)  # Seek to end for append
-            except FileNotFoundError:
-                if "w" not in self.mode and "a" not in self.mode:
-                    raise
-                # For write/append modes, start with empty buffer
         self._loaded = True
 
     def readable(self) -> bool:
@@ -154,7 +164,7 @@ class AsyncBufferedFile:
 
     def writable(self) -> bool:
         """Check if file is writable."""
-        return "w" in self.mode or "a" in self.mode or "+" in self.mode
+        return "w" in self.mode or "a" in self.mode or "x" in self.mode or "+" in self.mode
 
     def seekable(self) -> bool:
         """Check if file is seekable."""
@@ -245,11 +255,10 @@ class AsyncBufferedFile:
             msg = "File not open for writing"
             raise io.UnsupportedOperation(msg)
 
-        # For modes that need existing content, ensure loaded first
-        if "+" in self.mode or "a" in self.mode:
-            await self._ensure_loaded()
-
-        return self._buffer.write(data)
+        await self._ensure_loaded()
+        written = self._buffer.write(data)
+        self._dirty = True
+        return written
 
     async def writelines(self, lines: list[bytes]) -> None:
         """Write multiple lines to buffer.
@@ -264,12 +273,10 @@ class AsyncBufferedFile:
         """Flush buffer contents to remote file."""
         if self._closed:
             return
-        if self.writable():
-            pos = self._buffer.tell()
-            self._buffer.seek(0)
-            content = self._buffer.read()
-            self._buffer.seek(pos)
+        if self.writable() and self._dirty:
+            content = self._buffer.getvalue()
             await self.fs._pipe_file(self.path, content, **self.kwargs)
+            self._dirty = False
 
     async def close(self) -> None:
         """Close file, flushing if writable."""

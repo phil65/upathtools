@@ -241,7 +241,7 @@ class BaseUPath[TInfoDict = dict[str, Any]](UPath):
                 entry_path = str(entry)
 
             if entry_path and entry_path != self.path:
-                yield type(self)(entry_path, protocol=self.protocol, **self.storage_options)
+                yield self.with_segments(entry_path)
 
     async def aglob(
         self, pattern: str, *, case_sensitive: bool | None = None
@@ -259,7 +259,7 @@ class BaseUPath[TInfoDict = dict[str, Any]](UPath):
                 path_str = str(match_path)
 
             if path_str:
-                yield type(self)(path_str, protocol=self.protocol, **self.storage_options)
+                yield self.with_segments(path_str)
 
     async def arglob(
         self,
