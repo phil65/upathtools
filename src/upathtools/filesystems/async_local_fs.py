@@ -95,6 +95,12 @@ class AsyncLocalFileSystem(BaseAsyncFileSystem[LocalPath, LocalFileInfo], LocalF
     upath_cls = LocalPath
     loop_bound = False  # in-process: works on any event loop
 
+    @classmethod
+    def _strip_protocol(cls, path: Any) -> str:
+        # `protocol` is LocalFileSystem's: it has no `asynclocal`
+        path = os.fspath(path).removeprefix("asynclocal://")
+        return super()._strip_protocol(path)
+
     @overload
     def get_upath(self, path: str | None = None, *, as_async: Literal[True]) -> AsyncUPath: ...
 

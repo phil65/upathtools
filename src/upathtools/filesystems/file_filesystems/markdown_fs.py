@@ -14,7 +14,8 @@ if TYPE_CHECKING:
 
 
 _HEADER = re.compile(r"^(#+)\s+(.+)$")
-_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*(.*?)\s*$")
+_FENCE = re.compile(r"^([ \t]*)(`{3,}|~{3,})\s*(.*?)\s*$")
+_MAX_INDENT = 3  # of a fence outside of list items
 
 
 class MarkdownInfo(FileInfo, total=False):
@@ -59,14 +60,20 @@ class MarkdownNode:
 def _match_headers(lines: list[str]) -> Iterator[tuple[str, re.Match[str] | None]]:
     """Yield each line with its header match, which lines in fenced code blocks don't have."""
     fence = ""
+    in_list = False  # the block belongs to a list item
     for line in lines:
+        match = _FENCE.match(line)
+        deep = match is not None and len(match[1].expandtabs(4)) > _MAX_INDENT
+        # Closed by at least as many of the same character, without text after them
+        closes = match is not None and match[2].startswith(fence) and not match[3]
+        if in_list and line[:1].strip() and not closes:
+            fence, in_list = "", False  # text without indentation ends the list
         if fence:
-            # Closed by at least as many of the same character, without text after them
-            if (match := _FENCE.match(line)) and match[1].startswith(fence) and not match[2]:
-                fence = ""
+            if closes and (in_list or not deep):
+                fence, in_list = "", False
             yield line, None
-        elif (match := _FENCE.match(line)) and not (match[1][0] == "`" and "`" in match[2]):
-            fence = match[1]
+        elif match and not (match[2][0] == "`" and "`" in match[3]):
+            fence, in_list = match[2], deep
             yield line, None
         else:
             yield line, _HEADER.match(line)

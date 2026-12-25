@@ -84,6 +84,30 @@ def test_edited_title_and_windows_line_ends(issue: dict[str, Any], fs: IssueFile
     assert issue["body"] == BODY.replace("\n", "\r\n")
 
 
+def test_edited_header(issue: dict[str, Any], fs: IssueFileSystem) -> None:
+    text = "# Crash on start\n\n**Issue #7** | **State:** done\n\nIt crashes."
+    fs.pipe_file("7.md", text.encode())
+    assert issue["body"] == "It crashes."
+
+
+@pytest.mark.parametrize("path", ["new.md", "7.md"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "**Issue #6** | **State:** this line should be shown\n\ntext",
+        "**Issue #6** | **State:** open\n---\ntext",
+        "**Issue #6** | **State:** open | **Author:** @ann\ntext",
+    ],
+)
+def test_text_that_starts_like_the_header(
+    issue: dict[str, Any], fs: IssueFileSystem, path: str, body: str
+) -> None:
+    fs.pipe_file(path, f"# Title\n\n{body}".encode())
+    assert (issue["title"], issue["body"]) == ("Title", body)
+    fs.pipe_file(path, body.encode(), title="Title")
+    assert issue["body"] == body
+
+
 def test_title_argument(issue: dict[str, Any], fs: IssueFileSystem) -> None:
     fs.pipe_file("7.md", fs.cat_file("7.md"), title="Other")
     assert (issue["title"], issue["body"]) == ("Other", BODY)

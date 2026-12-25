@@ -42,9 +42,9 @@ logger = logging.getLogger(__name__)
 # What `_cat_file` puts before the body (the title can be there or removed already)
 _GENERATED_HEADER = re.compile(
     r"\A\s*(?:# [^\n]*\n\s*)?"
-    r"\*\*Issue #\d+\*\* \| \*\*State:\*\*[^\n]*"
+    r"\*\*Issue #(?P<number>\d+)\*\* \| \*\*State:\*\*(?P<author> \w+ \| \*\*Author:\*\* @)?[^\n]*"
     r"(?:\n\*\*Labels:\*\*[^\n]*)?"
-    r"(?:\s*\n---[ \t]*\r?(?=\n|\Z))?"
+    r"(?P<rule>\s*\n---[ \t]*\r?(?=\n|\Z))?"
     r"(?:\n[ \t]*\r?(?=\n|\Z))?\n?"
 )
 
@@ -401,8 +401,6 @@ class IssueFileSystem(BaseAsyncFileSystem[IssuePath, IssueInfo]):
                     body = body.replace(line, "", 1).strip()
                     break
 
-        body = _GENERATED_HEADER.sub("", body, count=1)
-
         if not title:
             msg = "Issue title is required (pass title= or start body with '# Title')"
             raise ValueError(msg)
@@ -415,6 +413,12 @@ class IssueFileSystem(BaseAsyncFileSystem[IssuePath, IssueInfo]):
                 issue_number = int(issue_part)
                 # Verify issue exists
                 await self._fetch_issue(issue_number)
+
+        # For another issue (a copy) it must be complete: a text can start like that too
+        if (header := _GENERATED_HEADER.match(body)) and (
+            int(header["number"]) == issue_number or (header["author"] and header["rule"])
+        ):
+            body = body[header.end() :]
 
         data: dict[str, Any] = {"title": title, "body": body}
         if labels is not None:

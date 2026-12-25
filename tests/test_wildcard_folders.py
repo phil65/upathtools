@@ -85,6 +85,18 @@ async def test_read_folder_and_grep(app: UPath, name: str) -> None:
     assert sorted(path.removeprefix(prefix) for path in result["matches"]) == sorted(FILES)
 
 
+@pytest.mark.parametrize(
+    ("pattern", "expected"), [("?", ["i", "s"]), ("*a*", ["axb", "what"]), ("[is]", ["[is]"])]
+)
+async def test_grep_in_several_folders(app: UPath, pattern: str, expected: list[str]) -> None:
+    (app / "[is]").mkdir()  # an existing folder is not a pattern
+    (app / "[is]/page.tsx").write_text("other")
+    fs = await get_async_fs(app)
+    result = await fsspec_grep(fs, "other", f"{app.path}/{pattern}", file_pattern="*.tsx")
+    root = app.path.rstrip("/")
+    assert sorted(result["matches"]) == [f"{root}/{name}/page.tsx" for name in expected]
+
+
 async def test_only_the_folder_is_searched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _create(UPath(tmp_path / "[id]"))
     searched: list[str] = []

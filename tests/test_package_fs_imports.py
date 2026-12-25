@@ -1,8 +1,10 @@
 """PackageFileSystem and DistributionFileSystem don't run the code of what they show."""
 
 import importlib
+import importlib.machinery
+import shutil
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 import zipfile
 
 import pytest
@@ -109,12 +111,58 @@ def test_modules_that_only_exist_after_an_import(
     assert DistributionFileSystem().info("os/path")["type"] == "module"
 
 
-def test_namespace_packages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+class _FirstFinder:
+    """Like an import hook that asks the normal finder and leaves the module to others."""
+
+    @staticmethod
+    def find_spec(name: str, path: Any = None, target: Any = None) -> None:
+        importlib.machinery.PathFinder.find_spec(name, path)
+
+
+@pytest.mark.parametrize("hook", [False, True])
+@pytest.mark.parametrize("zipped", [False, True])
+def test_namespace_packages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, zipped: bool, hook: bool
+) -> None:
     (tmp_path / "space/inner/deeper").mkdir(parents=True)
     (tmp_path / "space/inner/deeper/leaf.py").write_text('"""Leaf."""\n')
-    monkeypatch.syspath_prepend(tmp_path)
+    if zipped:
+        archive = shutil.make_archive(str(tmp_path / "packages"), "zip", tmp_path, "space")
+        shutil.rmtree(tmp_path / "space")
+        monkeypatch.syspath_prepend(archive)
+    else:
+        monkeypatch.syspath_prepend(tmp_path)
+    if hook:
+        monkeypatch.setattr(sys, "meta_path", [_FirstFinder, *sys.meta_path])
     fs = PackageFileSystem("space")
     assert fs.ls("inner/deeper", detail=False) == ["leaf"]
     assert fs.info("inner/deeper/leaf")["doc"] == "Leaf."
     assert fs.isdir("inner")
     assert not fs.exists("inner/missing")
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        "One line.  ",
+        "\n    Title\n\n      Indented\n    Text\n    ",
+        "  Title\n\tTab\n\n\t    More\n        \n",
+        "Title\nNot indented\n  Text",
+        "\n      a\n    b",
+    ],
+)
+def test_docstring_is_the_same_after_the_import(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, doc: str
+) -> None:
+    (tmp_path / "pkg_with_doc").mkdir()
+    (tmp_path / "pkg_with_doc/__init__.py").write_text("")
+    (tmp_path / "pkg_with_doc/mod.py").write_text(f'"""{doc}"""\nx = 1\n')
+    monkeypatch.syspath_prepend(tmp_path)
+    fs = PackageFileSystem("pkg_with_doc")
+    try:
+        before = fs.info("mod")["doc"]
+        assert before == importlib.import_module("pkg_with_doc.mod").__doc__
+        assert before == fs.info("mod")["doc"]
+    finally:
+        for name in ("pkg_with_doc.mod", "pkg_with_doc"):
+            sys.modules.pop(name, None)

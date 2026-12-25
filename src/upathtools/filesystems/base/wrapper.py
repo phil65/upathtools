@@ -1,9 +1,12 @@
 """Wrapper filesystem base class."""
 
 import asyncio
+import contextlib
 from dataclasses import dataclass
 from glob import has_magic
 import inspect
+from itertools import groupby
+import sys
 import threading
 from typing import TYPE_CHECKING, Any, Literal, overload
 
@@ -44,6 +47,18 @@ if TYPE_CHECKING:
     ]
     # Callback for lazy initialization: called once on first access
     OnFirstAccessCallback = Callable[["WrapperFileSystem"], None]
+
+
+def _parent(path: str) -> str:
+    return path.rpartition("/")[0]
+
+
+def _has_parent(path: str, directories: set[str]) -> bool:
+    """Whether one of the directories contains the path."""
+    while path := _parent(path):
+        if path in directories:
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -619,63 +634,95 @@ class WrapperFileSystem(AsyncFileSystem):
         if isinstance(self.fs, SupportsMv):
             await self.fs._mv(path1, path2, recursive=recursive, **kwargs)
             return
-        if self.fs._strip_protocol(path1) == self.fs._strip_protocol(path2):
-            return
         # fsspec's generic move: copy, then remove the source
-        if recursive:
-            await self._move_tree(path1, path2, **kwargs)
+        if isinstance(path1, str):
+            await self._copy_and_remove(path1, path2, recursive=recursive, **kwargs)
         else:
             await self.fs._copy(path1, path2, **kwargs | {"on_error": "raise"})
             await self.fs._rm(path1)
 
-    async def _move_tree(
+    async def _copy_and_remove(
         self,
         source: str,
         target: str,
         *,
+        recursive: bool,
         maxdepth: int | None = None,
         batch_size: int | None = None,
         on_error: str | None = None,
         **kwargs: Any,
     ) -> None:
-        """Copy like a recursive `_copy()`, and remove the source if every file has arrived.
+        """Copy to the same paths as `_copy()`, and remove what has arrived.
 
         `_copy(recursive=True)` ignores each FileNotFoundError: it can't copy directories on
         every filesystem. But the target's directory can be missing too, so `on_error` isn't
         used here.
         """
         fs = self.fs
-        paths = await fs._expand_path(source, recursive=True, maxdepth=maxdepth)
-        if has_magic(source):
+        if fs._strip_protocol(source) == fs._strip_protocol(target):
+            return
+        is_pattern = has_magic(source)
+        batch_size = batch_size or fs.batch_size
+        paths = await fs._expand_path(source, recursive=recursive, maxdepth=maxdepth)
+        if not recursive:
+            paths = [path for path in paths if not await fs._isdir(path)]
+            if not paths:
+                msg = f"Cannot move a directory without recursive=True: {source}"
+                raise IsADirectoryError(msg)
+        if is_pattern:
             into = len(paths) == 1
         else:
             is_dir = target.endswith("/") or await fs._isdir(target)
             into = is_dir and not source.endswith("/")
         targets = other_paths(paths, target, exists=into)
-        root = fs._strip_protocol(source).rstrip("/")
+
         stripped = [fs._strip_protocol(path) for path in targets]
         if stripped == paths:
             return
-        if any(path.startswith(f"{root}/") for path in stripped):
+        sources = set(paths)
+        if any(path in sources or (recursive and _has_parent(path, sources)) for path in stripped):
             msg = f"Cannot move {source} into itself: {target}"
             raise OSError(msg)
-        results = await _run_coros_in_chunks(
-            [fs._cp_file(*pair, **kwargs) for pair in zip(paths, targets, strict=True)],
-            batch_size=batch_size or fs.batch_size,
-            return_exceptions=True,
+
+        # Directories first, from the top: some filesystems need them for the files
+        parents = {_parent(path) for path in paths}
+
+        def order(pair: tuple[str, str]) -> int:
+            return pair[0].count("/") if pair[0] in parents else sys.maxsize
+
+        for _, group in groupby(sorted(zip(paths, targets, strict=True), key=order), key=order):
+            pairs = list(group)
+            results = await _run_coros_in_chunks(
+                [fs._cp_file(*pair, **kwargs) for pair in pairs],
+                batch_size=batch_size,
+                return_exceptions=True,
+                nofiles=True,
+            )
+            for (path, _), result in zip(pairs, results, strict=True):
+                if isinstance(result, FileNotFoundError) and (
+                    path in parents or await fs._isdir(path)
+                ):
+                    continue
+                if isinstance(result, BaseException):
+                    raise result
+
+        if not is_pattern and maxdepth is None:
+            await fs._rm(source, recursive=recursive)
+            return
+        # Not the pattern again: it can match the copies, or what is too deep to be copied
+        is_dirs = await _run_coros_in_chunks(
+            [fs._isdir(path) for path in paths], batch_size=batch_size, nofiles=True
+        )
+        directories = {path for path, is_dir in zip(paths, is_dirs, strict=True) if is_dir}
+        await _run_coros_in_chunks(
+            [fs._rm_file(path) for path in sources - directories],
+            batch_size=batch_size,
             nofiles=True,
         )
-        for path, result in zip(paths, results, strict=True):
-            if isinstance(result, FileNotFoundError) and await fs._isdir(path):
-                continue
-            if isinstance(result, BaseException):
-                raise result
-        if maxdepth is None:
-            await fs._rm(source, recursive=True)
-            return
-        for path in paths:  # what is deeper has not been copied
-            if not await fs._isdir(path):
-                await fs._rm_file(path)
+        if maxdepth is None and isinstance(fs, SupportsRmdir):
+            for path in reversed([p for p in paths if p in directories]):
+                with contextlib.suppress(OSError, NotImplementedError):  # e.g. an object store
+                    await fs._rmdir(path)
 
     async def _copy(
         self,

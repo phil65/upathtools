@@ -55,6 +55,8 @@ def _ensure_upath_registered(protocol: str | tuple[str, ...], upath_cls: type[UP
         return
     if registry.get_upath_class(name) is None:
         registry.register_implementation(name, upath_cls)
+        # It has cached that there is none
+        registry.get_upath_class.cache_clear()  # ty: ignore[missing-attribute]
 
 
 @dataclass
