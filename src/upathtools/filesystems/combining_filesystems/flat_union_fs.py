@@ -221,8 +221,7 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
         if fs is None:
             # Check if it might be a virtual directory
             if await self._isdir(path, **kwargs):
-                name = path.strip("/").split("/")[-1] if path.strip("/") else ""
-                return FlatUnionInfo(name=name, size=0, type="directory")
+                return FlatUnionInfo(name=path.strip("/"), size=0, type="directory")
 
             raise FileNotFoundError(f"Path not found: {path}")
 
@@ -230,15 +229,10 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
             return FlatUnionInfo(name="", size=0, type="directory")
 
         # Use the same path in the target filesystem
-        norm_path = path.lstrip("/")
+        norm_path = path.strip("/")
         info = await fs._info(norm_path, **kwargs)
-        # Normalize the name to be relative to our root and create FlatUnionInfo
-        name = info.get("name", "")
-        if "/" in name:
-            name = name.split("/")[-1]
-
         return FlatUnionInfo(
-            name=name,
+            name=norm_path,
             type=info.get("type", "file"),
             size=info.get("size", 0),
         )
@@ -274,15 +268,18 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
                 listing = await fs._ls(norm_path, detail=True, **kwargs)  # Get detailed listings
                 # Process each entry
                 for entry in listing:
-                    name = entry["name"]
-                    if "/" in name:
-                        name = name.rsplit("/", 1)[-1]
+                    raw_name = entry["name"].strip("/")
+                    if raw_name == norm_path:
+                        full_name = norm_path
+                    else:
+                        basename = raw_name.rsplit("/", 1)[-1]
+                        full_name = f"{norm_path}/{basename}" if norm_path else basename
 
                     # Skip duplicates (first filesystem wins)
-                    if name not in seen_names:
-                        seen_names.add(name)
+                    if full_name not in seen_names:
+                        seen_names.add(full_name)
                         entry_copy = entry.copy()
-                        entry_copy["name"] = name
+                        entry_copy["name"] = full_name
                         results.append(entry_copy)
 
             except Exception as e:  # noqa: BLE001
@@ -304,11 +301,12 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
                         # Check if it's a subdirectory of our path
                         if entry_path.startswith(prefix):
                             next_part = entry_path[len(prefix) :].split("/", 1)[0]
-                            if next_part and next_part not in seen_names:
-                                seen_names.add(next_part)
+                            full_name = f"{norm_path}/{next_part}"
+                            if next_part and full_name not in seen_names:
+                                seen_names.add(full_name)
                                 results.append(
                                     FlatUnionInfo(
-                                        name=next_part,
+                                        name=full_name,
                                         type="directory",
                                         size=0,
                                     )

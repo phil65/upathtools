@@ -85,3 +85,55 @@ def test_layers_from_protocol_kwargs() -> None:
     assert len(fs.layers) == 1
     with pytest.raises(ValueError, match="at least one"):
         OverlayFileSystem()
+
+
+async def test_ls_preserves_leading_slash_for_local_layer(tmp_path, monkeypatch) -> None:
+    """Regression test for #30: _ls must preserve leading slash so listed paths open."""
+    from fsspec.implementations.local import LocalFileSystem
+
+    srv = tmp_path / "srv"
+    (srv / "sub").mkdir(parents=True)
+    (srv / "g.txt").write_text("g")
+    (srv / "sub" / "f.txt").write_text("f")
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+
+    fs = OverlayFileSystem(filesystems=[IsolatedMemoryFileSystem(), LocalFileSystem()])
+    srv_path = srv.as_posix()
+    g_path = (srv / "g.txt").as_posix()
+    f_path = (srv / "sub" / "f.txt").as_posix()
+    names = await fs._ls(srv_path, detail=False)
+    assert g_path in names
+    assert await fs._cat_file(g_path) == b"g"
+
+    found = sorted(await fs._find(srv_path))
+    assert found == sorted([g_path, f_path])
+
+
+async def test_write_into_directory_only_in_lower_layer(tmp_path) -> None:
+    """Regression test for #31: pipe_file/cp_file create lower-layer parent dirs in upper."""
+    scratch = tmp_path / "scratch"
+    repo = tmp_path / "repo"
+    scratch.mkdir()
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "a.py").write_text("a")
+
+    fs = OverlayFileSystem([str(scratch), str(repo)])
+    assert await fs._isdir("src")
+
+    await fs._pipe_file("src/a.py", b"updated")
+    assert (scratch / "src" / "a.py").read_bytes() == b"updated"
+    assert (repo / "src" / "a.py").read_text() == "a"
+
+    await fs._pipe_file("src/n.py", b"new")
+    assert (scratch / "src" / "n.py").read_bytes() == b"new"
+
+    # Also test cp_file into a lower-only directory
+    (repo / "other").mkdir()
+    await fs._cp_file("src/a.py", "other/copy.py")
+    assert (scratch / "other" / "copy.py").read_bytes() == b"updated"
+
+    # Writing into a directory that exists in NO layer must still raise FileNotFoundError
+    with pytest.raises(FileNotFoundError):
+        await fs._pipe_file("missing_dir/x.py", b"nope")
