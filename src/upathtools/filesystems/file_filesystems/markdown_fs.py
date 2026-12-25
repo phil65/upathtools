@@ -14,7 +14,10 @@ if TYPE_CHECKING:
 
 
 _HEADER = re.compile(r"^(#+)\s+(.+)$")
-_FENCE = re.compile(r"^([ \t]*)(`{3,}|~{3,})\s*(.*?)\s*$")
+_FENCE = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<item>(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)"  # on the line of a list item
+    r"(?P<fence>`{3,}|~{3,})\s*(?P<info>.*?)\s*$"
+)
 _MAX_INDENT = 3  # of a fence outside of list items
 
 
@@ -63,17 +66,21 @@ def _match_headers(lines: list[str]) -> Iterator[tuple[str, re.Match[str] | None
     in_list = False  # the block belongs to a list item
     for line in lines:
         match = _FENCE.match(line)
-        deep = match is not None and len(match[1].expandtabs(4)) > _MAX_INDENT
+        deep = match is not None and len(match["indent"].expandtabs(4)) > _MAX_INDENT
         # Closed by at least as many of the same character, without text after them
-        closes = match is not None and match[2].startswith(fence) and not match[3]
+        closes = (
+            match is not None
+            and match["fence"].startswith(fence)
+            and not (match["info"] or match["item"])
+        )
         if in_list and line[:1].strip() and not closes:
             fence, in_list = "", False  # text without indentation ends the list
         if fence:
             if closes and (in_list or not deep):
                 fence, in_list = "", False
             yield line, None
-        elif match and not (match[2][0] == "`" and "`" in match[3]):
-            fence, in_list = match[2], deep
+        elif match and not (match["fence"][0] == "`" and "`" in match["info"]):
+            fence, in_list = match["fence"], deep or bool(match["item"])
             yield line, None
         else:
             yield line, _HEADER.match(line)

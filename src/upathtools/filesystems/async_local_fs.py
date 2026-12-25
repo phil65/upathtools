@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
 from fsspec.implementations.local import LocalFileSystem
+from fsspec.utils import stringify_path
 
 from upathtools.async_helpers import wrap, wrap_method
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, GrepMatch
@@ -98,7 +99,9 @@ class AsyncLocalFileSystem(BaseAsyncFileSystem[LocalPath, LocalFileInfo], LocalF
     @classmethod
     def _strip_protocol(cls, path: Any) -> str:
         # `protocol` is LocalFileSystem's: it has no `asynclocal`
-        path = os.fspath(path).removeprefix("asynclocal://")
+        path = stringify_path(path)
+        if isinstance(path, str):
+            path = path.removeprefix("asynclocal://")
         return super()._strip_protocol(path)
 
     @overload
