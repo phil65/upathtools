@@ -3,6 +3,7 @@
 import contextlib
 import logging
 import os
+import re
 from typing import TYPE_CHECKING, Any, Literal, overload
 import weakref
 
@@ -37,6 +38,15 @@ class IssueInfo(FileInfo, total=False):
 
 
 logger = logging.getLogger(__name__)
+
+# What `_cat_file` puts before the body (the title can be there or removed already)
+_GENERATED_HEADER = re.compile(
+    r"\A\s*(?:# [^\n]*\n\s*)?"
+    r"\*\*Issue #\d+\*\* \| \*\*State:\*\*[^\n]*"
+    r"(?:\n\*\*Labels:\*\*[^\n]*)?"
+    r"(?:\s*\n---[ \t]*\r?(?=\n|\Z))?"
+    r"(?:\n[ \t]*\r?(?=\n|\Z))?\n?"
+)
 
 
 class IssuePath(BaseUPath[IssueInfo]):
@@ -354,7 +364,8 @@ class IssueFileSystem(BaseAsyncFileSystem[IssuePath, IssueInfo]):
         For new issues, the path is ignored (issue number assigned by GitHub).
         For updates, path should be the issue number.
 
-        The content (value) becomes the issue body.
+        The content (value) becomes the issue body, without the metadata lines that
+        reading an issue adds below the title (changes to them have no effect).
         Title can be passed as kwarg or extracted from first markdown heading.
 
         Args:
@@ -389,6 +400,8 @@ class IssueFileSystem(BaseAsyncFileSystem[IssuePath, IssueInfo]):
                     # Remove the title line from body
                     body = body.replace(line, "", 1).strip()
                     break
+
+        body = _GENERATED_HEADER.sub("", body, count=1)
 
         if not title:
             msg = "Issue title is required (pass title= or start body with '# Title')"
