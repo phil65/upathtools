@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
 from upathtools.async_helpers import sync_wrapper
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
+from upathtools.filesystems.sandbox_filesystems._session_lock import SessionLock
 
 
 if TYPE_CHECKING:
@@ -140,6 +141,7 @@ class ModalFS(BaseAsyncFileSystem[ModalPath, ModalInfo]):
         self._app: modal.App | None = None
         self._sandbox: modal.Sandbox | None = None
         self._session_started = False
+        self._session_lock = SessionLock()
 
     @staticmethod
     def _get_kwargs_from_urls(path: str) -> dict[str, Any]:
@@ -149,32 +151,36 @@ class ModalFS(BaseAsyncFileSystem[ModalPath, ModalInfo]):
 
     async def _get_sandbox(self) -> modal.Sandbox:
         """Get or create Modal sandbox instance."""
+        if self._sandbox is None:
+            async with self._session_lock():
+                if self._sandbox is None:
+                    self._sandbox = await self._start_sandbox()
+        return self._sandbox
+
+    async def _start_sandbox(self) -> modal.Sandbox:
+        """Connect to the sandbox, or create one."""
         import modal
 
-        if self._sandbox is not None:
-            return self._sandbox
         if self._app is None:
             self._app = await modal.App.lookup.aio(self._app_name, create_if_missing=True)
         if self._sandbox_id:  # Connect to existing sandbox by ID
-            self._sandbox = await modal.Sandbox.from_id.aio(self._sandbox_id)
-        elif self._sandbox_name:  # Connect to named sandbox
-            self._sandbox = await modal.Sandbox.from_name.aio(self._app_name, self._sandbox_name)
-        else:
-            self._sandbox = await modal.Sandbox.create.aio(
-                app=self._app,
-                image=self._image,
-                timeout=self._timeout,
-                workdir=self._workdir,
-                volumes=self._volumes,
-                secrets=self._secrets,
-                cpu=self._cpu,
-                memory=self._memory,
-                gpu=self._gpu,
-                idle_timeout=self._idle_timeout,
-            )
-            self._sandbox_id = self._sandbox.object_id
-
-        return self._sandbox
+            return await modal.Sandbox.from_id.aio(self._sandbox_id)
+        if self._sandbox_name:  # Connect to named sandbox
+            return await modal.Sandbox.from_name.aio(self._app_name, self._sandbox_name)
+        sandbox = await modal.Sandbox.create.aio(
+            app=self._app,
+            image=self._image,
+            timeout=self._timeout,
+            workdir=self._workdir,
+            volumes=self._volumes,
+            secrets=self._secrets,
+            cpu=self._cpu,
+            memory=self._memory,
+            gpu=self._gpu,
+            idle_timeout=self._idle_timeout,
+        )
+        self._sandbox_id = sandbox.object_id
+        return sandbox
 
     async def set_session(self) -> None:
         """Initialize the Modal session."""

@@ -1,3 +1,8 @@
+from typing import TYPE_CHECKING
+
+from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
+from fsspec.implementations.dirfs import DirFileSystem
+from fsspec.implementations.local import LocalFileSystem
 import pytest
 from upath import UPath
 
@@ -5,9 +10,18 @@ import upathtools
 from upathtools.filesystems import (
     AsyncLocalFileSystem,
     IsolatedMemoryFileSystem,
+    OverlayFileSystem,
     UnionFileSystem,
     UnionPath,
 )
+from upathtools.filesystems.auto_expand_fs import AutoExpandFS
+from upathtools.filesystems.base import WrapperFileSystem
+from upathtools.filesystems.combining_filesystems.union_fs import _inner_path
+from upathtools.filesystems.delegating_fs import DelegatingFileSystem
+
+
+if TYPE_CHECKING:
+    from fsspec.spec import AbstractFileSystem
 
 
 upathtools.register_all_filesystems()
@@ -316,6 +330,87 @@ async def test_register_operations():
     # Unregister non-existing should raise
     with pytest.raises(ValueError, match="Mount point not found"):
         union_fs.unregister("nonexistent")
+
+
+@pytest.fixture
+def two_mounts() -> tuple[UnionFileSystem, IsolatedMemoryFileSystem, IsolatedMemoryFileSystem]:
+    m, n = IsolatedMemoryFileSystem(), IsolatedMemoryFileSystem()
+    m.pipe({"/a/x.txt": b"1", "/a/sub/y.txt": b"2"})
+    return UnionFileSystem({"m": m, "n": n}), m, n
+
+
+@pytest.mark.parametrize("prefix", ["", "/", "union://", "union:///"])
+def test_recursive_operations_with_every_path_form(two_mounts, prefix: str, tmp_path):
+    union, m, n = two_mounts
+    assert union.glob(f"{prefix}m/a/*.txt") == ["m/a/x.txt"]
+    assert sorted(union.find(f"{prefix}m/a/")) == ["m/a/sub/y.txt", "m/a/x.txt"]
+    union.copy(f"{prefix}m/a", f"{prefix}n/b", recursive=True)
+    assert n.find("/") == ["/b/sub/y.txt", "/b/x.txt"]
+    union.mv(f"{prefix}m/a", f"{prefix}m/c", recursive=True)
+    assert m.find("/") == ["/c/sub/y.txt", "/c/x.txt"]
+    union.get(f"{prefix}m/c", (tmp_path / "out").as_posix(), recursive=True)
+    assert (tmp_path / "out/sub/y.txt").read_bytes() == b"2"
+    union.rm(f"{prefix}m/c", recursive=True)
+    assert m.find("/") == []
+
+
+def test_listing_operations_on_the_root(two_mounts):
+    union, *_ = two_mounts
+    assert sorted(union.glob("/*")) == sorted(union.glob("*")) == ["m", "n"]
+    assert sorted(union.find("/")) == ["m/a/sub/y.txt", "m/a/x.txt"]
+
+
+def test_mkdir_and_rmdir(two_mounts):
+    union, m, _ = two_mounts
+    union.mkdir("/m/new")
+    assert m.isdir("/new")
+    union.rmdir("m/new")
+    assert not m.exists("/new")
+    with pytest.raises(FileExistsError):
+        union.mkdir("/")
+    union.get_upath("m/p/q").mkdir(parents=True, exist_ok=True)
+    assert m.isdir("/p/q")
+
+
+def _wrap(fs: AbstractFileSystem) -> list[AbstractFileSystem]:
+    return [
+        fs,
+        AsyncFileSystemWrapper(fs, asynchronous=True),
+        WrapperFileSystem(fs),
+        DelegatingFileSystem(fs),
+        AutoExpandFS(fs),
+        OverlayFileSystem([fs]),
+    ]
+
+
+@pytest.mark.parametrize("index", range(6))
+def test_names_of_an_absolute_mount_are_absolute(index: int, tmp_path, monkeypatch):
+    """The names in listings lack the leading slash: they are not relative to the cwd."""
+    (tmp_path / "srv").mkdir()
+    (tmp_path / "srv/f.txt").write_text("orig")
+    monkeypatch.chdir(tmp_path / "srv")
+    union = UnionFileSystem({"local": _wrap(LocalFileSystem())[index]})
+    [name] = union.ls(f"local/{tmp_path.as_posix()}/srv", detail=False)
+    assert name == f"local/{tmp_path.as_posix().lstrip('/')}/srv/f.txt"
+    assert union.cat_file(name) == b"orig"
+    assert union.info(name)["name"] == name
+    union.pipe_file(name, b"new")
+    assert (tmp_path / "srv/f.txt").read_text() == "new"
+    assert "local/f.txt" not in union.ls("local", detail=False)
+
+
+@pytest.mark.parametrize("index", range(6))
+def test_names_of_a_relative_mount_are_relative(index: int, tmp_path):
+    (tmp_path / "f.txt").write_text("text")
+    fs = DirFileSystem(path=tmp_path.as_posix(), fs=LocalFileSystem())
+    union = UnionFileSystem({"dir": _wrap(fs)[index]})
+    assert union.ls("dir", detail=False) == ["dir/f.txt"]
+    assert union.cat_file("dir/f.txt") == b"text"
+
+
+def test_windows_drives_get_no_leading_slash():
+    assert _inner_path(LocalFileSystem(), "C:/x") == "C:/x"
+    assert _inner_path(IsolatedMemoryFileSystem(), "C:/x") == "/C:/x"
 
 
 if __name__ == "__main__":

@@ -2,16 +2,18 @@
 
 import asyncio
 from collections import OrderedDict
+import glob
 import logging
 import os
 import posixpath
 import re
 import threading
-from typing import TYPE_CHECKING, Any, Literal, TypeGuard, overload
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeGuard, overload
 import weakref
 
 from fsspec.asyn import AsyncFileSystem
 from fsspec.implementations.local import LocalFileSystem
+from fsspec.utils import glob_translate
 
 
 if TYPE_CHECKING:
@@ -71,25 +73,56 @@ def _fs_for_protocol(protocol: str, storage_options: Mapping[str, Any]) -> Async
 
 
 def _fs_like(fs: AsyncFileSystem) -> AsyncFileSystem:
-    """A copy of a loop-bound filesystem for the running loop, from its own arguments."""
+    """A copy of a loop-bound filesystem for the running loop, from its own arguments.
+
+    A filesystem that can change later (mounts) implements `_update_loop_copy(copy)`. It is
+    called every time, so that a copy made earlier follows the changes.
+    """
     from fsspec.utils import tokenize
 
     cls = type(fs)
     args = getattr(fs, "storage_args", ())
     options = {k: v for k, v in getattr(fs, "storage_options", {}).items() if k not in _OWN_OPTIONS}
-    key = tokenize("instance", cls, *args, **options)
+    # Equal arguments don't mean equal mounts
+    key = tokenize("instance", cls, *args, *_mutable_ids((fs, args, options)), **options)
+    # The filesystems it combines or wraps (a union's mounts, a dirfs's target):
+    # the loop-bound ones need their copies for this loop too.
+    args, options = _for_running_loop(args), _for_running_loop(options)
 
     def create() -> AsyncFileSystem:
-        # The filesystems it combines or wraps (a union's mounts, a dirfs's target):
-        # the loop-bound ones need their copies for this loop too.
-        return cls(
-            *_for_running_loop(args),
-            asynchronous=True,
-            skip_instance_cache=True,
-            **_for_running_loop(options),
-        )
+        return cls(*args, asynchronous=True, skip_instance_cache=True, **options)
 
-    return _fs_for_loop(key, create)
+    copy = _fs_for_loop(key, create)
+    if _is_mutable(fs):
+        copy.__dict__["_loop_copy_of"] = fs  # alive as long as its id is in a key
+        fs._update_loop_copy(copy)
+    return copy
+
+
+class _Mutable(Protocol):
+    def _update_loop_copy(self, copy: Any) -> None: ...
+
+
+def _is_mutable(fs: fsspec.AbstractFileSystem) -> TypeGuard[_Mutable]:
+    # looked up on the class: some filesystems pass unknown attributes to a wrapped one
+    return hasattr(type(fs), "_update_loop_copy")
+
+
+def _mutable_ids(value: Any) -> list[int]:
+    """Ids of the filesystems in `value` that implement `_update_loop_copy`."""
+    import fsspec
+
+    match value:
+        case fsspec.AbstractFileSystem():
+            own = [id(value)] if _is_mutable(value) else []
+            nested = (getattr(value, "storage_args", ()), getattr(value, "storage_options", {}))
+            return own + _mutable_ids(nested)
+        case dict():
+            return _mutable_ids(list(value.values()))
+        case list() | tuple():
+            return [found for item in value for found in _mutable_ids(item)]
+        case _:
+            return []
 
 
 def _for_running_loop(value: Any) -> Any:
@@ -218,10 +251,12 @@ def to_async_fs(fs: fsspec.AbstractFileSystem, asynchronous: bool = True) -> Asy
     if _has_async_impl(fs):
         return fs
     attr = "_upathtools_async_wrapper" if asynchronous else "_upathtools_sync_wrapper"
-    wrapper = fs.__dict__.get(attr)
+    # Not fs.__dict__: fsspec's CachingFileSystem answers that with a read-only copy
+    attributes = object.__getattribute__(fs, "__dict__")
+    wrapper = attributes.get(attr)
     if wrapper is None:
         wrapper = WrapperFileSystem(fs, asynchronous=asynchronous, skip_instance_cache=True)
-        wrapper = fs.__dict__.setdefault(attr, wrapper)
+        wrapper = attributes.setdefault(attr, wrapper)
     return wrapper
 
 
@@ -429,6 +464,30 @@ def _relative(path: str, root: str, is_local: bool) -> str:
     return os.path.normpath(rel) if is_local else rel
 
 
+async def _glob_below(
+    fs: AsyncFileSystem, root: str, pattern: str, *, max_depth: int | None = None
+) -> dict[str, dict[str, Any]]:
+    """Glob relative to a root whose own name may contain wildcard characters (`app/[id]`)."""
+    if not glob.has_magic(root):
+        return await fs._glob(f"{root.rstrip('/')}/{pattern}", maxdepth=max_depth, detail=True)
+    # fs._glob with an escaped root would search everything next to the root as well
+    if "**" in pattern:
+        above = pattern[: pattern.index("**")].count("/")
+        depth = None if max_depth is None else above + max_depth
+    else:
+        depth = pattern.rstrip("/").count("/") + 1
+    stripped = fs._strip_protocol(root)
+    root = (stripped if isinstance(stripped, str) else stripped[0]).rstrip("/")
+    found = await fs._find(root, maxdepth=depth, withdirs=True, detail=True)
+    regex = re.compile(glob_translate(f"{glob.escape(root)}/{pattern}"))
+    dirs_with_slash = pattern.endswith("/") or pattern.rsplit("/", maxsplit=1)[-1] == "**"
+    return {
+        path: info
+        for path, info in sorted(found.items())
+        if regex.match(f"{path}/" if dirs_with_slash and _is_dir(info) else path)
+    }
+
+
 async def _glob_matches(
     path: JoinablePathLike,
     *,
@@ -454,8 +513,7 @@ async def _glob_matches(
         # Only the folder itself: drop recursive wildcards from the pattern
         pattern = "/".join(part for part in pattern.split("/") if part != "**") or "*"
         max_depth = None
-    glob_path = root.rstrip("/") + "/" + pattern
-    found = await fs._glob(glob_path, maxdepth=max_depth, detail=True)
+    found = await _glob_below(fs, root, pattern, max_depth=max_depth)
     matches: list[tuple[str, dict[str, Any]]] = []
     for file_path, info in found.items():
         if file_path.rstrip("/") == root.rstrip("/"):
@@ -645,13 +703,11 @@ async def fsspec_grep(
         return {"error": f"Invalid regex pattern: {e}"}
 
     try:
-        glob_path = f"{path.rstrip('/')}/{file_pattern}"
-
         matches: dict[str, list[dict[str, Any]]] = {}
         total_matches = 0
         total_bytes = 0
 
-        file_infos = await fs._glob(glob_path, detail=True)
+        file_infos = await _glob_below(fs, path, file_pattern)
         file_paths = [
             p
             for p, info in file_infos.items()

@@ -158,3 +158,14 @@ def test_isdir_behavior(example_py: Path) -> None:
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+
+@pytest.mark.parametrize("comment", ["Groesse", "Größe", "日本語"])
+def test_text_before_a_name_with_multibyte_characters(comment: str) -> None:
+    code = f'# {comment}\nimport os\nclass Foo:\n    """Döc."""\n    def bär(self): pass\n'
+    fs = TreeSitterFileSystem.from_content(code.encode())
+    assert "Foo" in fs.ls("/", detail=False)
+    assert [name.rsplit("/", 1)[-1] for name in fs.ls("Foo", detail=False)] == ["bär"]
+    assert fs.info("Foo")["doc"] == "Döc."
+    assert fs.cat_file("Foo/bär") == "def bär(self): pass".encode()
+    assert [name.rsplit("/", 1)[-1] for name in fs.ls("imports", detail=False)] == ["import os"]

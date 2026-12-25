@@ -1,9 +1,16 @@
 """Tests for AsyncUPath."""
 
+from typing import Any
+
+import fsspec
 import pytest
+from upath import UPath
+from upath.registry import register_implementation
 
 from upathtools import AsyncUPath
 from upathtools.filesystems import AsyncLocalFileSystem, IsolatedMemoryFileSystem
+from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath
+from upathtools.filesystems.base.baseupath import resolve_target
 
 
 def _local_path(path):
@@ -64,6 +71,95 @@ async def test_amove(tmp_path, make_path):
     moved = await make_path(tmp_path / "a.txt").amove(make_path(tmp_path / "b.txt"))
     assert await moved.aread_text() == "new"
     assert not (tmp_path / "a.txt").exists()
+
+
+class StorePath(BaseUPath[Any]):
+    __slots__ = ()
+
+
+class StoreFS(BaseAsyncFileSystem[StorePath, Any]):
+    """A filesystem whose paths have the async methods themselves (`BaseUPath`)."""
+
+    protocol = "teststore"
+    upath_cls = StorePath
+    cachable = False
+
+    def __init__(self, store: IsolatedMemoryFileSystem | None = None, **kwargs: Any):
+        super().__init__(**kwargs)
+        self.store = store or IsolatedMemoryFileSystem()
+
+    async def _cat_file(self, path, start=None, end=None, **kwargs):
+        return self.store.cat_file(path, start, end)
+
+    async def _pipe_file(self, path, value, **kwargs):
+        self.store.pipe_file(path, value)
+
+    async def _info(self, path, **kwargs):
+        return self.store.info(path)
+
+    async def _rm_file(self, path, **kwargs):
+        self.store.rm_file(path)
+
+
+fsspec.register_implementation("teststore", StoreFS, clobber=True)
+register_implementation("teststore", StorePath, clobber=True)
+
+
+def _memory_paths(fs, path):
+    return fs.get_upath(path, as_async=True), StoreFS(fs).get_upath(path)
+
+
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("target", ["/sub/b.txt", "sub/b.txt", "{protocol}:///sub/b.txt"])
+async def test_string_target_is_on_the_same_filesystem(index, target):
+    fs = IsolatedMemoryFileSystem()
+    fs.pipe({"/a.txt": b"data", "/sub/b.txt": b"old"})
+    path = _memory_paths(fs, "/a.txt")[index]
+    target = target.format(protocol=path.protocol)
+    copied = await path.acopy(target)
+    assert fs.cat_file("/sub/b.txt") == await copied.aread_bytes() == b"data"
+    fs.pipe_file("/a.txt", b"moved")
+    moved = await path.amove(target)
+    assert fs.find("/") == ["/sub/b.txt"]
+    assert await moved.aread_bytes() == b"moved"
+    with pytest.raises(OSError, match="same file"):
+        await moved.amove(moved.path)
+    assert fs.find("/") == ["/sub/b.txt"]
+
+
+@pytest.mark.parametrize("index", [0, 1])
+async def test_targets_on_other_filesystems(index, tmp_path):
+    fs, other = IsolatedMemoryFileSystem(), IsolatedMemoryFileSystem()
+    fs.pipe_file("/a.txt", b"data")
+    path = _memory_paths(fs, "/a.txt")[index]
+    await path.acopy((tmp_path / "url.txt").as_uri())
+    assert (tmp_path / "url.txt").read_bytes() == b"data"
+    await path.acopy(UPath(tmp_path / "upath.txt"))
+    assert (tmp_path / "upath.txt").read_bytes() == b"data"
+    for target in (other.get_upath("/a.txt"), *_memory_paths(other, "/a.txt")):
+        await path.acopy(target)
+        assert other.cat_file("/a.txt") == b"data"
+        other.rm_file("/a.txt")
+    assert fs.find("/") == ["/a.txt"]
+
+
+async def test_string_target_of_a_local_path(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for make_path in (AsyncUPath, _local_path):
+        (tmp_path / "a.txt").write_text("data")
+        await make_path(tmp_path / "a.txt").amove((tmp_path / "b.txt").as_posix())
+        moved = await make_path(tmp_path / "b.txt").amove("c.txt")  # as in pathlib
+        assert await moved.aread_text() == "data"
+        assert [path.name for path in tmp_path.iterdir()] == ["c.txt"]
+
+
+def test_url_with_other_options_is_another_filesystem():
+    """For example another host: it must not end up on the one of the source."""
+    source = UPath("sftp://host/a.txt", username="me")
+    other = resolve_target(source, "sftp://other/b.txt")
+    assert dict(other.storage_options) == {"host": "other"}
+    same = resolve_target(source, "sftp://host/b.txt")
+    assert (same.path, same.storage_options) == ("/b.txt", source.storage_options)
 
 
 async def test_aunlink_missing_ok(tmp_path):

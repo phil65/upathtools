@@ -39,7 +39,7 @@ def location(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
     for name, text in FILES.items():
         file = tmp_path / "never_imported" / name
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(text)
+        file.write_text(text, newline="\n")
     return tmp_path
 
 

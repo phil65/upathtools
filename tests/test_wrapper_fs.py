@@ -7,6 +7,7 @@ import fsspec
 from fsspec.implementations.zip import ZipFileSystem
 import pytest
 
+from upathtools.filesystems import IsolatedMemoryFileSystem
 from upathtools.filesystems.base import WrapperFileSystem
 
 
@@ -44,6 +45,42 @@ async def test_mounts_visible_to_glob_and_find(mem) -> None:
     assert await w._glob("/root/virt*") == ["/root/virtual.txt"]
     found = await w._find("/root")
     assert {"/root/virtual.txt", "/root/mnt/x.txt", "/root/a.txt"} <= set(found)
+
+
+async def test_parents_of_nested_mounts_are_directories(mem) -> None:
+    """Also when neither the wrapped nor a mounted filesystem has them."""
+    other = IsolatedMemoryFileSystem()
+    other.pipe({"/real/x.txt": b"x", "/y.txt": b"y"})
+    w = WrapperFileSystem(mem, info_callback=_tagging_callback, skip_instance_cache=True)
+    w.mount("/a/b/c", fs=other)
+    w.mount("/a/b/n.txt", content=b"n")
+    w.mount("/a/b/c/v/w/z.txt", content=b"z")
+    assert await w._ls("/a", detail=False) == ["/a/b"]
+    assert sorted(await w._ls("/a/b", detail=False)) == ["/a/b/c", "/a/b/n.txt"]
+    assert await w._ls("/a/b/c/v", detail=False) == ["/a/b/c/v/w"]
+    for path in ("/a", "/a/b/", "/a/b/c/v", "/a/b/c/v/w"):
+        assert await w._info(path) == {
+            "name": path.rstrip("/"),
+            "type": "directory",
+            "size": 0,
+            "tagged": True,
+        }
+        assert await w._isdir(path)
+        assert await w._exists(path)
+    assert sorted(await w._find("/")) == [
+        "/a/b/c/real/x.txt",
+        "/a/b/c/v/w/z.txt",
+        "/a/b/c/y.txt",
+        "/a/b/n.txt",
+        "/root/a.txt",
+        "/root/sub/b.txt",
+    ]
+    for path in ("/ab", "/a/x", "/a/b/c/x"):
+        with pytest.raises(FileNotFoundError):
+            await w._ls(path)
+        with pytest.raises(FileNotFoundError):
+            await w._info(path)
+        assert not await w._exists(path)
 
 
 async def test_mount_keeps_the_mounted_filesystems_cached_entries(mem, tmp_path) -> None:

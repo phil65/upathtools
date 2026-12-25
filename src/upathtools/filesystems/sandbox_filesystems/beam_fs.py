@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
 from upathtools.async_helpers import sync_wrapper
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo, GrepMatch
+from upathtools.filesystems.sandbox_filesystems._session_lock import SessionLock
 from upathtools.filesystems.sandbox_filesystems._shell_search import (
     build_find_script,
     build_grep_script,
@@ -93,6 +94,7 @@ class BeamFS(BaseAsyncFileSystem[BeamPath, BeamInfo]):
         self.env_variables = env_variables
         self._sandbox_instance: SandboxInstance | None = None
         self._session_started = False
+        self._session_lock = SessionLock()
 
     @staticmethod
     def _get_kwargs_from_urls(path: str) -> dict[str, Any]:
@@ -101,34 +103,37 @@ class BeamFS(BaseAsyncFileSystem[BeamPath, BeamInfo]):
 
     async def _get_sandbox(self) -> SandboxInstance:
         """Get or create Beam sandbox instance."""
+        if self._sandbox_instance is None:
+            async with self._session_lock():
+                if self._sandbox_instance is None:
+                    self._sandbox_instance = await self._start_sandbox()
+        return self._sandbox_instance
+
+    async def _start_sandbox(self) -> SandboxInstance:
+        """Connect to the sandbox, or create one."""
         # Import via `beam`: it carries the Beam cloud settings (~/.beam); importing
         # `beta9` directly uses the open-source local gateway defaults (0.0.0.0:1993).
         from beam import GpuType, Image, PythonVersion, Sandbox
-
-        if self._sandbox_instance is not None:
-            return self._sandbox_instance
 
         if self._image is None:  # Set default image if none provided
             self._image = Image(python_version=PythonVersion.Python311)
         # The Beam SDK is synchronous: keep its network calls off the event loop.
         if self._sandbox_id:  # Connect to existing sandbox
             sandbox = Sandbox()
-            self._sandbox_instance = await asyncio.to_thread(sandbox.connect, self._sandbox_id)
-        else:  # Create new sandbox
-            sandbox = Sandbox(
-                cpu=self._cpu,
-                memory=self._memory,
-                gpu=self._gpu or GpuType.NoGPU,
-                gpu_count=self._gpu_count,
-                image=self._image,
-                keep_warm_seconds=self._keep_warm_seconds,
-                env=self.env_variables,
-            )
-            self._sandbox_instance = await asyncio.to_thread(sandbox.create)
-            assert self._sandbox_instance
-            self._sandbox_id = self._sandbox_instance.sandbox_id()
-
-        return self._sandbox_instance
+            return await asyncio.to_thread(sandbox.connect, self._sandbox_id)
+        # Create new sandbox
+        sandbox = Sandbox(
+            cpu=self._cpu,
+            memory=self._memory,
+            gpu=self._gpu or GpuType.NoGPU,
+            gpu_count=self._gpu_count,
+            image=self._image,
+            keep_warm_seconds=self._keep_warm_seconds,
+            env=self.env_variables,
+        )
+        instance = await asyncio.to_thread(sandbox.create)
+        self._sandbox_id = instance.sandbox_id()
+        return instance
 
     async def set_session(self) -> None:
         """Initialize the Beam session."""
