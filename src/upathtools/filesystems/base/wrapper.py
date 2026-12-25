@@ -2,14 +2,16 @@
 
 import asyncio
 from dataclasses import dataclass
+from glob import has_magic
 import inspect
 import threading
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from fsspec import filesystem
-from fsspec.asyn import AsyncFileSystem
+from fsspec.asyn import AsyncFileSystem, _run_coros_in_chunks
 from fsspec.callbacks import DEFAULT_CALLBACK
 from fsspec.implementations.local import LocalFileSystem
+from fsspec.utils import other_paths
 from upath.registry import get_upath_class
 
 from upathtools.async_helpers import sync_wrapper
@@ -611,9 +613,63 @@ class WrapperFileSystem(AsyncFileSystem):
         if isinstance(self.fs, SupportsMv):
             await self.fs._mv(path1, path2, recursive=recursive, **kwargs)
             return
+        if self.fs._strip_protocol(path1) == self.fs._strip_protocol(path2):
+            return
         # fsspec's generic move: copy, then remove the source
-        await self.fs._copy(path1, path2, recursive=recursive, **kwargs)
-        await self.fs._rm(path1, recursive=recursive)
+        if recursive:
+            await self._move_tree(path1, path2, **kwargs)
+        else:
+            await self.fs._copy(path1, path2, **kwargs | {"on_error": "raise"})
+            await self.fs._rm(path1)
+
+    async def _move_tree(
+        self,
+        source: str,
+        target: str,
+        *,
+        maxdepth: int | None = None,
+        batch_size: int | None = None,
+        on_error: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Copy like a recursive `_copy()`, and remove the source if every file has arrived.
+
+        `_copy(recursive=True)` ignores each FileNotFoundError: it can't copy directories on
+        every filesystem. But the target's directory can be missing too, so `on_error` isn't
+        used here.
+        """
+        fs = self.fs
+        paths = await fs._expand_path(source, recursive=True, maxdepth=maxdepth)
+        if has_magic(source):
+            into = len(paths) == 1
+        else:
+            is_dir = target.endswith("/") or await fs._isdir(target)
+            into = is_dir and not source.endswith("/")
+        targets = other_paths(paths, target, exists=into)
+        root = fs._strip_protocol(source).rstrip("/")
+        stripped = [fs._strip_protocol(path) for path in targets]
+        if stripped == paths:
+            return
+        if any(path.startswith(f"{root}/") for path in stripped):
+            msg = f"Cannot move {source} into itself: {target}"
+            raise OSError(msg)
+        results = await _run_coros_in_chunks(
+            [fs._cp_file(*pair, **kwargs) for pair in zip(paths, targets, strict=True)],
+            batch_size=batch_size or fs.batch_size,
+            return_exceptions=True,
+            nofiles=True,
+        )
+        for path, result in zip(paths, results, strict=True):
+            if isinstance(result, FileNotFoundError) and await fs._isdir(path):
+                continue
+            if isinstance(result, BaseException):
+                raise result
+        if maxdepth is None:
+            await fs._rm(source, recursive=True)
+            return
+        for path in paths:  # what is deeper has not been copied
+            if not await fs._isdir(path):
+                await fs._rm_file(path)
 
     async def _copy(
         self,
