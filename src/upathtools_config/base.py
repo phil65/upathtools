@@ -166,8 +166,8 @@ class URIFileSystemConfig(FileSystemConfig):
         protocol = parsed.scheme or "file"
         if protocol == "file":
             return protocol, parsed.path
-        # For remote protocols, include netloc + path
-        return protocol, f"{parsed.netloc}{parsed.path}" if parsed.netloc else parsed.path
+        # The part that is a path differs: HTTP needs the whole URL
+        return protocol, fsspec.get_filesystem_class(protocol)._strip_protocol(self.uri)
 
     def _root(self) -> str | None:
         """`root_path` if set, otherwise the URI's path."""

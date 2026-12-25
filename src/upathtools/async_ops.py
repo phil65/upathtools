@@ -218,10 +218,12 @@ def to_async_fs(fs: fsspec.AbstractFileSystem, asynchronous: bool = True) -> Asy
     if _has_async_impl(fs):
         return fs
     attr = "_upathtools_async_wrapper" if asynchronous else "_upathtools_sync_wrapper"
-    wrapper = fs.__dict__.get(attr)
+    # Not fs.__dict__: fsspec's CachingFileSystem answers that with a read-only copy
+    attributes = object.__getattribute__(fs, "__dict__")
+    wrapper = attributes.get(attr)
     if wrapper is None:
         wrapper = WrapperFileSystem(fs, asynchronous=asynchronous, skip_instance_cache=True)
-        wrapper = fs.__dict__.setdefault(attr, wrapper)
+        wrapper = attributes.setdefault(attr, wrapper)
     return wrapper
 
 
