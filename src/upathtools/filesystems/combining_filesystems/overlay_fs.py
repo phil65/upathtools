@@ -25,6 +25,22 @@ if TYPE_CHECKING:
     from upathtools.filesystems.base import CreationMode
 
 
+def _layer_root_marker(fs: AbstractFileSystem) -> str:
+    """Resolve the effective root marker through async/wrapper filesystems."""
+    seen: set[int] = set()
+    cur: Any = fs
+    while id(cur) not in seen:
+        seen.add(id(cur))
+        if (sync_fs := getattr(cur, "sync_fs", None)) is not None:
+            cur = sync_fs
+        elif (inner := getattr(cur, "fs", None)) is not None and not hasattr(cur, "path"):
+            # Stop at DirFileSystem (which sets `.path` and owns its root_marker "")
+            cur = inner
+        else:
+            break
+    return str(cur.root_marker)
+
+
 class OverlayInfo(FileInfo, total=False):
     """Info dict for overlay filesystem paths."""
 
@@ -161,6 +177,14 @@ class OverlayFileSystem(BaseAsyncFileSystem[OverlayPath, OverlayInfo]):
                 continue
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
 
+    async def _ensure_upper_parent(self, path: str) -> None:
+        """Create parent directory in upper layer when it only exists in a lower layer."""
+        parent = self._parent(path)
+        if not parent or parent in (path, self.root_marker):
+            return
+        if not await self._safe_exists(self.upper_fs, parent) and await self._isdir(parent):
+            await self.upper_fs._makedirs(parent, exist_ok=True)
+
     async def _pipe_file(
         self,
         path: str,
@@ -174,6 +198,7 @@ class OverlayFileSystem(BaseAsyncFileSystem[OverlayPath, OverlayInfo]):
         """
         if mode == "create" and await self._exists(path):
             raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), path)
+        await self._ensure_upper_parent(path)
         if mode != "overwrite":  # the default is left out: some filesystems don't take `mode`
             kwargs["mode"] = mode
         await self.upper_fs._pipe_file(path, value, **kwargs)
@@ -219,7 +244,7 @@ class OverlayFileSystem(BaseAsyncFileSystem[OverlayPath, OverlayInfo]):
             fs: AsyncFileSystem, layer_index: int
         ) -> tuple[int, list[dict[str, Any]]]:
             # Translate root marker for filesystems with different conventions
-            layer_path = fs.root_marker if path == self.root_marker else path
+            layer_path = _layer_root_marker(fs) if path == self.root_marker else path
             try:
                 items = await fs._ls(layer_path, detail=True, **kwargs)
             except FileNotFoundError, NotImplementedError:
@@ -229,13 +254,21 @@ class OverlayFileSystem(BaseAsyncFileSystem[OverlayPath, OverlayInfo]):
 
         results = await asyncio.gather(*(_ls_layer(fs, i) for i, fs in enumerate(self.layers)))
 
+        norm_path = path.replace("\\", "/")
+        req_key = norm_path.strip("/")
+        prefix = norm_path.rstrip("/")
         merged: dict[str, OverlayInfo] = {}
         for layer_index, items in sorted(results, key=lambda r: r[0]):
             for item in items:
-                name = item.get("name", "").strip("/")
-                if name not in merged:  # Upper layers take precedence
-                    merged[name] = OverlayInfo(
-                        name=name,
+                key = item.get("name", "").replace("\\", "/").strip("/")
+                if key not in merged:  # Upper layers take precedence
+                    if key == req_key:
+                        display_name = prefix or norm_path
+                    else:
+                        basename = key.rsplit("/", 1)[-1]
+                        display_name = f"{prefix}/{basename}" if norm_path else basename
+                    merged[key] = OverlayInfo(
+                        name=display_name,
                         type=item.get("type", "file"),
                         size=item.get("size", 0),
                         layer=layer_index,
@@ -339,6 +372,7 @@ class OverlayFileSystem(BaseAsyncFileSystem[OverlayPath, OverlayInfo]):
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path1)
 
         src_fs, _ = result
+        await self._ensure_upper_parent(path2)
 
         if src_fs is self.upper_fs:
             # Source is in upper layer, use its cp_file
