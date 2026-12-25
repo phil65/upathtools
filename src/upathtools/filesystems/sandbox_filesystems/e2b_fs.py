@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
 from upathtools.async_helpers import sync_wrapper
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo, GrepMatch
+from upathtools.filesystems.sandbox_filesystems._session_lock import SessionLock
 from upathtools.filesystems.sandbox_filesystems._shell_search import (
     build_grep_script,
     parse_grep_output,
@@ -105,6 +106,7 @@ class E2BFS(BaseAsyncFileSystem[E2BPath, E2BInfo]):
         self._timeout = timeout
         self._sandbox = None
         self._session_started = False
+        self._session_lock = SessionLock()
 
     @staticmethod
     def _get_kwargs_from_urls(path: str) -> dict[str, Any]:
@@ -113,21 +115,23 @@ class E2BFS(BaseAsyncFileSystem[E2BPath, E2BInfo]):
 
     async def _get_sandbox(self):
         """Get or create E2B sandbox instance."""
-        from e2b_code_interpreter import AsyncSandbox
+        if self._sandbox is None:
+            async with self._session_lock():
+                if self._sandbox is None:
+                    self._sandbox = await self._start_sandbox()
+        return self._sandbox
 
-        if self._sandbox is not None:
-            return self._sandbox
+    async def _start_sandbox(self):
+        """Connect to the sandbox, or create one."""
+        from e2b_code_interpreter import AsyncSandbox
 
         if self._sandbox_id:
             # Connect to existing sandbox
-            self._sandbox = await AsyncSandbox.connect(self._sandbox_id, api_key=self._api_key)
-        else:
-            # Create new sandbox
-            self._sandbox = await AsyncSandbox.create(self._template, api_key=self._api_key)
-            assert self._sandbox
-            self._sandbox_id = self._sandbox.sandbox_id
-
-        return self._sandbox
+            return await AsyncSandbox.connect(self._sandbox_id, api_key=self._api_key)
+        # Create new sandbox
+        sandbox = await AsyncSandbox.create(self._template, api_key=self._api_key)
+        self._sandbox_id = sandbox.sandbox_id
+        return sandbox
 
     async def set_session(self) -> None:
         """Initialize the E2B session."""

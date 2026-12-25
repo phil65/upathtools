@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
 from upathtools.async_helpers import sync_wrapper
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
+from upathtools.filesystems.sandbox_filesystems._session_lock import SessionLock
 
 
 if TYPE_CHECKING:
@@ -61,15 +62,19 @@ class CodexFS(BaseAsyncFileSystem[CodexPath, CodexInfo]):
         super().__init__(**kwargs)
         self._client = client
         self._owns_client = client is None
+        self._session_lock = SessionLock()
 
     async def _get_client(self) -> CodexClient:
         """Get or create a CodexClient instance."""
         if self._client is None:
-            from codexed.client import CodexClient
+            async with self._session_lock():
+                if self._client is None:
+                    from codexed.client import CodexClient
 
-            self._client = CodexClient()
-            self._owns_client = True
-            await self._client.__aenter__()
+                    client = CodexClient()
+                    await client.__aenter__()
+                    self._client = client  # others may use it now that it is started
+                    self._owns_client = True
         return self._client
 
     async def set_session(self) -> None:
