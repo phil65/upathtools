@@ -409,13 +409,12 @@ class UnionFileSystem(BaseAsyncFileSystem[UnionPath, UnionInfo]):
 
     async def _mv(self, path1: str, path2: str, recursive: bool = False, **kwargs: Any) -> None:
         """Move a file or directory safely, guarding against self-moves and aliased mounts."""
-        from upathtools.filesystems.base.wrapper import _checked_copy_and_remove
+        from upathtools.filesystems.base.wrapper import _checked_copy_and_remove, _move_paths
 
         if isinstance(path1, str):
             await _checked_copy_and_remove(self, path1, path2, recursive=recursive, **kwargs)
         else:
-            await self._copy(path1, path2, recursive=recursive, **kwargs | {"on_error": "raise"})
-            await self._rm(path1, recursive=recursive)
+            await _move_paths(self, path1, path2, recursive=recursive, **kwargs)
 
     mv = sync_wrapper(_mv)
 

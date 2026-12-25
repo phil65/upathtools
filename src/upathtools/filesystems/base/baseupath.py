@@ -4,7 +4,6 @@ import asyncio
 import contextlib
 import errno
 from pathlib import Path
-import posixpath
 from typing import TYPE_CHECKING, Any, Self, overload
 
 from upath import UPath
@@ -35,9 +34,15 @@ async def ensure_different_files(
 
     A move is a copy and a delete: with a single file, the delete would remove the copy.
     """
-    fs = await source.afs()
-    same = fs is await target.afs() and (
-        posixpath.normpath(source.path) == posixpath.normpath(target.path)
+    from upathtools.filesystems.base.wrapper import _resolve_identity
+
+    # also covers two mounts of the same folder
+    same = await asyncio.to_thread(
+        lambda source_fs, target_fs: (
+            _resolve_identity(source_fs, source.path) == _resolve_identity(target_fs, target.path)
+        ),
+        await source.afs(),
+        await target.afs(),
     )
     if source.protocol in _LOCAL_PROTOCOLS and target.protocol in _LOCAL_PROTOCOLS:
         # also covers links and case-insensitive file systems
@@ -327,6 +332,23 @@ class BaseUPath[TInfoDict = dict[str, Any]](UPath):
         content = await self.aread_bytes()
         await target_path.awrite_bytes(content)
         return target_path
+
+    def move(self, target: Any, **kwargs: Any) -> Any:
+        """Move this file or directory tree, but not onto or into itself."""
+        from upathtools.filesystems.base.wrapper import _is_inside, _resolve_identity
+
+        path = target
+        if isinstance(target, str) and get_upath_protocol(target) == self.protocol:
+            path = self.with_segments(target)
+        if isinstance(path, UPath):
+            *storage, source_path = _resolve_identity(self.fs, self.path)
+            *target_storage, target_path = _resolve_identity(path.fs, path.path)
+            if storage == target_storage and (
+                target_path == source_path or _is_inside(target_path, {source_path})
+            ):
+                msg = "Cannot move a path onto or into itself"
+                raise OSError(errno.EINVAL, msg, str(self), None, str(path))
+        return super().move(target, **kwargs)
 
     async def amove(self, target: JoinablePathLike) -> BaseUPath[Any] | AsyncUPath:
         """Asynchronously move file to target location, like `acopy`."""

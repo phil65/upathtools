@@ -17,6 +17,7 @@ from fsspec import filesystem
 from fsspec.asyn import AsyncFileSystem, _run_coros_in_chunks
 from fsspec.callbacks import DEFAULT_CALLBACK
 from fsspec.implementations.local import LocalFileSystem
+from fsspec.implementations.memory import MemoryFileSystem
 from fsspec.spec import AbstractFileSystem
 from fsspec.utils import common_prefix, other_paths
 from upath.registry import get_upath_class
@@ -80,6 +81,7 @@ def _resolve_identity(fs: AbstractFileSystem, path: str) -> tuple[str, Any, str]
     from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
     from fsspec.implementations.dirfs import DirFileSystem
 
+    from upathtools.filesystems.combining_filesystems.overlay_fs import OverlayFileSystem
     from upathtools.filesystems.combining_filesystems.union_fs import UnionFileSystem
 
     seen: set[int] = set()
@@ -107,6 +109,9 @@ def _resolve_identity(fs: AbstractFileSystem, path: str) -> tuple[str, Any, str]
                 break
             cur_fs, cur_path = inner_fs, inner_path
             continue
+        if isinstance(cur_fs, OverlayFileSystem):  # the layer that is written to
+            cur_fs = cur_fs.upper_fs
+            continue
         if isinstance(cur_fs, AsyncFileSystemWrapper):
             cur_fs = cur_fs.sync_fs
             continue
@@ -125,7 +130,58 @@ def _resolve_identity(fs: AbstractFileSystem, path: str) -> tuple[str, Any, str]
         return ("local", None, real.rstrip("/") or "/")
 
     stripped = cur_fs._strip_protocol(cur_path)
-    return ("fs", id(cur_fs), _normalize(stripped))
+    # All instances of fsspec's memory filesystem share their files
+    storage = cur_fs.store if isinstance(cur_fs, MemoryFileSystem) else cur_fs
+    return ("fs", id(storage), _normalize(stripped))
+
+
+def _is_move_to_itself(
+    fs: AsyncFileSystem, paths: list[str], targets: list[str], *, recursive: bool
+) -> bool:
+    """Whether all paths are at their target already.
+
+    Raises OSError if one of the targets is another source, or inside of one.
+    """
+    if targets == paths:
+        return True
+    source_ids = [_resolve_identity(fs, path) for path in paths]
+    target_ids = [_resolve_identity(fs, path) for path in targets]
+    if target_ids == source_ids:
+        return True
+    names = {_normalize(path) for path in paths}
+    by_storage: dict[tuple[str, Any], set[str]] = {}
+    for kind, storage, path in source_ids:
+        by_storage.setdefault((kind, storage), set()).add(path)
+    for target, (kind, storage, path) in zip(targets, target_ids, strict=True):
+        for sources, place in (
+            (names, _normalize(target)),
+            (by_storage.get((kind, storage), set()), path),
+        ):
+            if place in sources or (recursive and _is_inside(place, sources)):
+                msg = f"Cannot move {paths[0]} into itself: {target}"
+                raise OSError(msg)
+    return False
+
+
+async def _move_paths(
+    fs: AsyncFileSystem,
+    sources: list[str],
+    target: str | list[str],
+    *,
+    recursive: bool,
+    **kwargs: Any,
+) -> None:
+    """Move a list of paths: into a directory, or each to its own target."""
+    if isinstance(target, str):
+        paths = await fs._expand_path(sources, recursive=recursive)
+        targets = other_paths(paths, target, flatten=True)
+    else:
+        paths, targets = [[fs._strip_protocol(p) for p in names] for names in (sources, target)]
+    targets = [fs._strip_protocol(path) for path in targets]
+    if _is_move_to_itself(fs, paths, targets, recursive=recursive):
+        return
+    await fs._copy(sources, target, recursive=recursive, **kwargs | {"on_error": "raise"})
+    await fs._rm(sources, recursive=recursive)
 
 
 async def _copy_directories_first(
@@ -205,30 +261,9 @@ async def _checked_copy_and_remove(
         targets = other_paths(paths, target, exists=into)
 
     stripped = [fs._strip_protocol(path) for path in targets]
-    if stripped == paths:
+    if _is_move_to_itself(fs, paths, stripped, recursive=recursive):
         return
-    source_ids = [_resolve_identity(fs, path) for path in paths]
-    target_ids = [_resolve_identity(fs, path) for path in stripped]
-    if target_ids == source_ids:
-        return
-
     sources = set(paths)
-    normalized = {_normalize(path) for path in paths}
-    for path in map(_normalize, stripped):
-        if path in normalized or (recursive and _is_inside(path, normalized)):
-            msg = f"Cannot move {source} into itself: {target}"
-            raise OSError(msg)
-
-    source_by_space: dict[tuple[str, Any], set[str]] = {}
-    for kind, fs_id, resolved_path in source_ids:
-        source_by_space.setdefault((kind, fs_id), set()).add(resolved_path)
-    for kind, fs_id, resolved_target in target_ids:
-        src_paths = source_by_space.get((kind, fs_id))
-        if src_paths is not None and (
-            resolved_target in src_paths or (recursive and _is_inside(resolved_target, src_paths))
-        ):
-            msg = f"Cannot move {source} into itself: {target}"
-            raise OSError(msg)
 
     await _copy_directories_first(fs, paths, targets, batch_size=batch_size, **kwargs)
     parents = {_parent(path) for path in paths}
@@ -863,8 +898,7 @@ class WrapperFileSystem(BufferedWriteFileSystem):
         if isinstance(path1, str):
             await _checked_copy_and_remove(target_fs, path1, path2, recursive=recursive, **kwargs)
         else:
-            await target_fs._copy(path1, path2, **kwargs | {"on_error": "raise"})
-            await target_fs._rm(path1)
+            await _move_paths(target_fs, path1, path2, recursive=recursive, **kwargs)
 
     async def _copy(
         self,
