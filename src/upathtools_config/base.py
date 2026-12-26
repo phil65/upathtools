@@ -1,9 +1,10 @@
 """Configuration models for filesystem implementations."""
 
+import re
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload
-from urllib.parse import urlparse
 
 import fsspec
+from fsspec.core import split_protocol
 from fsspec.implementations.cached import WholeFileCacheFileSystem
 from pydantic import AnyUrl, BaseModel, ConfigDict, Field, SecretStr
 from upath import UPath
@@ -103,21 +104,30 @@ class FileSystemConfig(BaseModel):
         The path is bound to a filesystem created from this config (the protocol's
         path class with that instance). With a root, it is `path` below the root on
         the filesystem itself: universal-pathlib can't build paths on fsspec's
-        DirFileSystem.
+        DirFileSystem. So only `path` is confined to the root, not what is derived from
+        the result (`.parent`, `/ ".."`); use `create_fs()` where that matters.
 
         Args:
             path: Path within the filesystem (defaults to root)
 
         Returns:
             UPath object for the specified path
+
+        Raises:
+            ValueError: If the path leads above the root
         """
         from fsspec.implementations.cached import CachingFileSystem
 
         from upathtools.filesystems.base import BaseAsyncFileSystem, BaseFileSystem
+        from upathtools.filesystems.base.rooted import _escapes_root, _without_parent_steps
 
+        root = self._root()
+        if root and path and _escapes_root(path):
+            msg = f"path {path!r} escapes the {root!r} root of the filesystem"
+            raise ValueError(msg)
         fs = self._wrap(self._create_target_fs(), root=None)
-        if root := self._root():
-            relative = (path or "").strip("/")
+        if root:
+            relative = _without_parent_steps(path or "").strip("/")
             path = f"{root.rstrip('/')}/{relative}" if relative else root
         target = fs.fs if isinstance(fs, CachingFileSystem) else fs
         if isinstance(target, BaseFileSystem | BaseAsyncFileSystem):
@@ -152,7 +162,10 @@ class URIFileSystemConfig(FileSystemConfig):
         title="Resource URI",
         examples=["file:///path/to/docs", "s3://bucket/data", "https://example.com"],
     )
-    """URI defining the resource location and protocol."""
+    """URI defining the resource location and protocol.
+
+    A local path can be relative to the working directory: `./docs` or `file://./docs`.
+    """
 
     storage_options: dict[str, Any] = Field(
         default_factory=dict,
@@ -161,25 +174,42 @@ class URIFileSystemConfig(FileSystemConfig):
     )
     """Protocol-specific storage options passed to fsspec."""
 
-    def _uri_protocol_and_path(self) -> tuple[str, str]:
-        parsed = urlparse(self.uri)
-        protocol = parsed.scheme or "file"
-        if protocol == "file":
-            return protocol, parsed.path
-        # The part that is a path differs: HTTP needs the URL, up to the folder's name
-        uri = self.uri
-        if protocol in ("http", "https"):
-            uri = parsed._replace(query="", fragment="").geturl().rstrip("/")
-        return protocol, fsspec.get_filesystem_class(protocol)._strip_protocol(uri)
+    def _uri_parts(self) -> tuple[str, str, dict[str, Any]]:
+        """Protocol, path and filesystem arguments of the URI, as fsspec reads them.
+
+        The filesystem class knows what is a path: HTTP needs the whole URL, a local path
+        can be relative (`file://docs` is `./docs`), GitHub has `org:repo@ref` before it.
+        What the path leaves out are the arguments.
+
+        Raises:
+            ValueError: If a local URI names no folder and there is no `root_path`
+        """
+        protocol, rest = split_protocol(self.uri)
+        protocol = protocol or "file"
+        cls = fsspec.get_filesystem_class(protocol)
+        if protocol in ("file", "local"):
+            rest = rest.removeprefix("file:").removeprefix("local:")
+            if rest.startswith("localhost/"):  # The host of a URI like file://localhost/data
+                rest = rest.removeprefix("localhost")
+            if not rest and not self.root_path:
+                msg = f"{self.uri!r} names no folder (the whole disk is 'file:///')"
+                raise ValueError(msg)
+            return protocol, cls._strip_protocol(rest) if rest else "", {}
+        if protocol in ("http", "https"):  # Up to the folder's name
+            return protocol, re.split(r"[?#]", self.uri)[0].rstrip("/"), {}
+        path = cls._strip_protocol(self.uri)
+        if path.strip("/") == rest.strip("/"):
+            return protocol, path, {}
+        return protocol, path, cls._get_kwargs_from_urls(self.uri)
 
     def _root(self) -> str | None:
         """`root_path` if set, otherwise the URI's path."""
-        return self.root_path or self._uri_protocol_and_path()[1] or None
+        return self.root_path or self._uri_parts()[1] or None
 
     def _create_target_fs(self) -> AbstractFileSystem:
-        """Filesystem of the URI's protocol with the storage options."""
-        protocol, _ = self._uri_protocol_and_path()
-        return fsspec.filesystem(protocol, **self.storage_options)
+        """Filesystem of the URI with its arguments and the storage options."""
+        protocol, _, kwargs = self._uri_parts()
+        return fsspec.filesystem(protocol, **{**kwargs, **self.storage_options})
 
 
 class PathConfig(BaseModel):

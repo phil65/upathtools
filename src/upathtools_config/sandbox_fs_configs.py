@@ -302,7 +302,7 @@ class SRTFilesystemConfig(FileSystemConfig):
         title="Allow Write Paths",
         examples=[["."], [".", "/tmp"]],
     )
-    """Paths where writes are permitted."""
+    """Paths where writes are permitted. Empty = no write access."""
 
     deny_write: list[str] = Field(
         default_factory=list,
@@ -310,6 +310,13 @@ class SRTFilesystemConfig(FileSystemConfig):
         examples=[[".env", "secrets/"]],
     )
     """Paths denied within allowed write paths."""
+
+    cwd: str | None = Field(
+        default=None,
+        title="Working Directory",
+        examples=["/home/user/project"],
+    )
+    """Directory that relative paths and rules refer to. Default: the one of the process."""
 
     timeout: float = Field(default=30, gt=0, title="Timeout", examples=[30, 60, 120])
     """Default timeout for operations in seconds."""

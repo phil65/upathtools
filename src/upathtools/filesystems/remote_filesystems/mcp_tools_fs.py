@@ -11,7 +11,10 @@ Structure:
     └── ...
 """
 
+import keyword
+import re
 from typing import TYPE_CHECKING, Any, Literal, overload
+import unicodedata
 
 from upathtools.async_helpers import sync_wrapper
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
@@ -81,7 +84,7 @@ async def call_mcp_tool(tool_name: str, arguments: dict[str, Any]) -> Any:
 '''
 
 # Template for individual tool files
-TOOL_CODE_TEMPLATE = '''"""Generated code for MCP tool: {tool_name}."""
+TOOL_CODE_TEMPLATE = '''"""Generated code for MCP tool: {title}."""
 
 from __future__ import annotations
 
@@ -89,18 +92,18 @@ from typing import Any
 
 {model_code}
 
-async def {tool_name}({signature}) -> Any:
+async def {function_name}({signature}) -> Any:
     """{description}"""
     from {client_module} import call_mcp_tool
 
     arguments = {arguments_dict}
     # Remove None values for optional parameters
     arguments = {{k: v for k, v in arguments.items() if v is not None}}
-    return await call_mcp_tool("{tool_name}", arguments)
+    return await call_mcp_tool({tool_name}, arguments)
 '''
 
 # Template for stub-only tool files (no implementation)
-TOOL_STUB_TEMPLATE = '''"""Stub for MCP tool: {tool_name}."""
+TOOL_STUB_TEMPLATE = '''"""Stub for MCP tool: {title}."""
 
 from __future__ import annotations
 
@@ -108,7 +111,7 @@ from typing import Any
 
 {model_code}
 
-async def {tool_name}({signature}) -> Any:
+async def {function_name}({signature}) -> Any:
     """{description}"""
     ...
 '''
@@ -466,16 +469,48 @@ class MCPToolsFileSystem(BaseAsyncFileSystem[MCPToolsPath, McpToolInfo]):
 
 
 def _tool_to_filename(tool_name: str) -> str:
-    """Convert tool name to filename."""
-    return f"{tool_name}.py"
+    """Convert tool name to filename (one path component: separators are percent-encoded)."""
+    escaped = tool_name.replace("%", "%25").replace("/", "%2F").replace("\\", "%5C")
+    return f"{escaped}.py"
 
 
 def _filename_to_tool(filename: str) -> str | None:
     """Extract tool name from filename."""
     filename = filename.strip("/")
     if filename.endswith(".py") and not filename.startswith("_"):
-        return filename[:-3]
+        return filename[:-3].replace("%2F", "/").replace("%5C", "\\").replace("%25", "%")
     return None
+
+
+def _escape(text: str, keep: str = "") -> str:
+    """Text for between double quotes in Python source, with the same value there.
+
+    Args:
+        text: The text (names and descriptions come from the server)
+        keep: Unprintable characters that stay as they are, instead of an escape sequence
+    """
+    text = "".join(
+        c if c.isprintable() or c in keep else c.encode("unicode_escape").decode("ascii")
+        for c in text.replace("\\", "\\\\")
+    )
+    # Inside triple quotes a single quotation mark reads better unescaped
+    quotes = r'"(?="|\Z)' if keep else r'"'
+    return re.sub(quotes, r'\\"', text)
+
+
+def _identifier(name: str, taken: set[str]) -> str:
+    """A Python identifier for a tool or parameter name, different from the `taken` ones."""
+    identifier = re.sub(r"\W", "_", unicodedata.normalize("NFKC", name))
+    if not f"_{identifier}".isidentifier():
+        identifier = re.sub(r"[^A-Za-z0-9_]", "_", identifier)
+    if not identifier.isidentifier():
+        identifier = f"_{identifier}"
+    if keyword.iskeyword(identifier) or identifier == "__debug__":
+        identifier += "_"
+    unique, n = identifier, 2
+    while unique in taken:
+        unique, n = f"{identifier}_{n}", n + 1
+    return unique
 
 
 def _generate_tool_code(tool: MCPTool, stubs_only: bool) -> str:
@@ -483,31 +518,33 @@ def _generate_tool_code(tool: MCPTool, stubs_only: bool) -> str:
     properties = tool.input_schema.get("properties", {})
     required = set(tool.input_schema.get("required", []))
 
-    # Build signature parts
-    sig_parts: list[str] = []
+    required_parts: list[str] = []
+    optional_parts: list[str] = []
     arguments_parts: list[str] = []
+    taken = {"call_mcp_tool"}  # used in the function
 
     for param_name, param_info in properties.items():
-        param_type = _json_type_to_python(param_info.get("type", "Any"))
-        is_required = param_name in required
-
-        if is_required:
-            sig_parts.append(f"{param_name}: {param_type}")
+        json_type = param_info.get("type", "Any") if isinstance(param_info, dict) else "Any"
+        param_type = _json_type_to_python(json_type)
+        identifier = _identifier(param_name, taken)
+        taken.add(identifier)
+        if param_name in required:
+            required_parts.append(f"{identifier}: {param_type}")
         else:
-            sig_parts.append(f"{param_name}: {param_type} | None = None")
+            optional_parts.append(f"{identifier}: {param_type} | None = None")
 
-        arguments_parts.append(f'"{param_name}": {param_name}')
-
-    signature = ", ".join(sig_parts) if sig_parts else ""
-    arguments_dict = "{" + ", ".join(arguments_parts) + "}" if arguments_parts else "{}"
+        arguments_parts.append(f'"{_escape(param_name)}": {identifier}')
 
     template = TOOL_STUB_TEMPLATE if stubs_only else TOOL_CODE_TEMPLATE
 
     return template.format(
-        tool_name=tool.name,
-        description=tool.description or f"Call the {tool.name} tool",
-        signature=signature,
-        arguments_dict=arguments_dict,
+        title=_escape(tool.name),
+        tool_name=f'"{_escape(tool.name)}"',
+        function_name=_identifier(tool.name, set()),
+        description=_escape(tool.description or f"Call the {tool.name} tool", keep="\n\t"),
+        # Parameters without a default can't follow ones that have one
+        signature=", ".join([*required_parts, *optional_parts]),
+        arguments_dict="{" + ", ".join(arguments_parts) + "}",
         model_code="",  # Could add Pydantic models here if needed
         client_module="_client",
     )

@@ -7,6 +7,7 @@ from typing import Any
 
 import fsspec
 from fsspec.asyn import AsyncFileSystem
+from pydantic import SecretStr
 import pytest
 from upath import UPath
 
@@ -201,6 +202,66 @@ def test_combined_fs_over_a_loop_bound_fs_is_rebuilt_per_loop() -> None:
     assert asyncio.run(read()) == (b"ok", b"ok", b"ok")
 
 
+async def test_copies_are_not_shared_between_instances() -> None:
+    """Every bound instance gets a copy of its own, also when its arguments look the same."""
+    from upathtools.filesystems import OverlayFileSystem
+
+    def make(user: int) -> LoopBoundFS:
+        return LoopBoundFS(user=user, asynchronous=True, skip_instance_cache=True)
+
+    # One after another, as requests do: a later filesystem can get a freed one's address
+    for user in range(100):
+        copy = await get_async_fs(UnionFileSystem({"box": make(user)}).get_upath("box/x"))
+        assert isinstance(copy, UnionFileSystem)
+        assert copy.filesystems["box"].storage_options["user"] == user
+        copy = await get_async_fs(OverlayFileSystem([make(user)]).get_upath("x"))
+        assert isinstance(copy, OverlayFileSystem)
+        assert copy.layers[0].storage_options["user"] == user
+
+    first, second = (UnionFileSystem({"box": make(0)}).get_upath("box/x") for _ in range(2))
+    union1, union2 = await get_async_fs(first), await get_async_fs(second)
+    assert isinstance(union1, UnionFileSystem)
+    assert isinstance(union2, UnionFileSystem)
+    assert union1.filesystems["box"] is not union2.filesystems["box"]
+    assert await get_async_fs(first) is union1  # still one per loop and instance
+
+
+@pytest.mark.usefixtures("loopbound_protocol")
+async def test_secrets_are_part_of_the_key() -> None:
+    """The text of every SecretStr is the same."""
+    options = [{"token": SecretStr(name)} for name in ("one", "two", "one")]
+    first, second, again = [
+        await get_async_fs(UPath("loopboundtest://a", **option)) for option in options
+    ]
+    assert first is not second
+    assert first is again
+    assert second.storage_options["token"].get_secret_value() == "two"
+    first, second = [
+        await get_async_fs(UPath("loopboundtest://a", client={"headers": [option]}))
+        for option in options[:2]
+    ]
+    assert first is not second
+
+
+async def test_loop_cache_keeps_the_instance_of_a_copy_alive() -> None:
+    """Its address is part of the cache key."""
+    import gc
+    import weakref
+
+    from upathtools import async_ops
+
+    union = UnionFileSystem({"box": LoopBoundFS(asynchronous=True, skip_instance_cache=True)})
+    path = union.get_upath("box/x")
+    alive = weakref.ref(union)
+    await get_async_fs(path)
+    del union, path
+    gc.collect()
+    assert alive() is not None
+    async_ops._loop_fs_cache.clear()
+    gc.collect()
+    assert alive() is None
+
+
 def _bound_path(fs: AsyncFileSystem, path: str) -> UPath:
     upath = UPath("memory://", path)
     upath._fs_cached = fs  # ty: ignore[invalid-assignment]
@@ -273,6 +334,51 @@ async def test_first_access_through_a_loop_copy() -> None:
         assert await copy._cat_file("/a.txt") == b"mounted"
     assert await wrapper._cat_file("/a.txt") == b"mounted"
     assert calls == [wrapper]
+
+
+@pytest.mark.parametrize("outer", ["rooted", "overlay", "wrapper", "union"])
+def test_nested_union_with_new_mounts(outer: str) -> None:
+    """A copy of a filesystem with a union in it follows the union's mounts too."""
+    from upathtools.filesystems import OverlayFileSystem
+    from upathtools.filesystems.base import WrapperFileSystem
+    from upathtools.filesystems.base.rooted import RootedFileSystem
+
+    def mem(text: str) -> IsolatedMemoryFileSystem:
+        fs = IsolatedMemoryFileSystem()
+        fs.pipe_file("/f.txt", text.encode())
+        return fs
+
+    async def make() -> LoopBoundFS:
+        return LoopBoundFS(asynchronous=True, skip_instance_cache=True)
+
+    async def check() -> None:
+        union = UnionFileSystem({"box": bound, "y": mem("old")}, asynchronous=True)
+        fs: AsyncFileSystem
+        prefix = "/"
+        match outer:
+            case "rooted":
+                fs, prefix = RootedFileSystem(path="y", fs=union, asynchronous=True), ""
+            case "overlay":
+                fs, prefix = OverlayFileSystem([IsolatedMemoryFileSystem(), union]), "/y/"
+            case "wrapper":
+                fs, prefix = WrapperFileSystem(union, asynchronous=True), "/y/"
+            case _:
+                fs, prefix = UnionFileSystem({"in": union}, asynchronous=True), "/in/y/"
+
+        async def read(path: str) -> bytes:
+            return await (await get_async_fs(_bound_path(fs, path)))._cat_file(path)
+
+        assert await read(f"{prefix}f.txt") == b"old"
+        union.register("y", mem("new"), replace=True)
+        assert await read(f"{prefix}f.txt") == b"new"
+        union.unregister("y")
+        with pytest.raises((ValueError, FileNotFoundError)):
+            await read(f"{prefix}f.txt")
+        union.register("y", mem("registered later"))
+        assert await read(f"{prefix}f.txt") == b"registered later"
+
+    bound = asyncio.run(make())
+    asyncio.run(check())
 
 
 async def test_is_loop_bound() -> None:

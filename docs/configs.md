@@ -24,7 +24,7 @@ Common fields of all configs (`FileSystemConfig`): `type`, `root_path` (restrict
 filesystem to a sub directory) and `cached` (wrap in a caching filesystem).
 
 `config.create_upath(path)` gives a `UPath` bound to a filesystem created from the config
-(with `root_path`: `path` below that directory).
+(with `root_path`: `path` below that directory; one that leads above it raises `ValueError`).
 
 The config unions per category are `CustomFilesystemConfig`, `FileBasedFilesystemConfig`,
 `RemoteFilesystemConfig`, `SandboxFilesystemConfig` and `FsspecFilesystemConfig`.

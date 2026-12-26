@@ -10,10 +10,12 @@ import signal
 import subprocess
 import sys
 import tempfile
+from typing import Any
 
 import pytest
 
 from upathtools.async_helpers import sync
+from upathtools.async_ops import get_async_fs
 from upathtools.filesystems.sandbox_filesystems.srt_fs import SRTFS, write_srt_settings
 
 
@@ -94,6 +96,58 @@ def test_settings_directory_must_not_be_a_symlink(
         write_srt_settings({})
 
 
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [({}, ["."]), ({"allow_write": []}, []), ({"allow_write": ["/a"]}, ["/a"])],
+)
+def test_empty_allow_write_stays_empty(options: dict[str, Any], expected: list[str]) -> None:
+    from upathtools_config import SRTFilesystemConfig
+
+    configured = SRTFilesystemConfig(**options).create_fs()
+    for fs in (SRTFS(**options, skip_instance_cache=True), configured):
+        assert isinstance(fs, SRTFS)
+        path = fs._get_settings_file()
+        try:
+            assert json.loads(path.read_text())["filesystem"]["allowWrite"] == expected
+        finally:
+            path.unlink()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
+async def test_working_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Of srt, which resolves relative rules against it, and of the command."""
+    from upathtools_config import SRTFilesystemConfig
+
+    program = tmp_path / "bin/srt"  # runs `srt --settings FILE -c COMMAND` unsandboxed
+    program.parent.mkdir()
+    program.write_text('#!/bin/sh\npwd -P\nexec sh -c "$4"\n')
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{program.parent}:{os.environ['PATH']}")
+    host, project = tmp_path / "host", tmp_path / "project"
+    host.mkdir()
+    project.mkdir()
+    monkeypatch.chdir(tmp_path)
+    default = SRTFS(asynchronous=True, skip_instance_cache=True)
+    relative = SRTFS(cwd="project", asynchronous=True, skip_instance_cache=True)
+    configured = SRTFilesystemConfig(cwd=str(project)).create_fs()
+    assert isinstance(configured, SRTFS)
+    monkeypatch.chdir(host)
+    copy = await get_async_fs(relative.get_upath("/x"))
+    assert isinstance(copy, SRTFS)
+    assert copy is not relative
+    monkeypatch.setenv("HOME", str(tmp_path))
+    home = SRTFS(cwd="~/project", asynchronous=True, skip_instance_cache=True)
+    for fs, folder in (
+        (default, host),
+        (relative, project),
+        (copy, project),
+        (configured, project),
+        (home, project),
+    ):
+        stdout, _, _ = await fs._run_command("pwd -P")
+        assert stdout.split() == [str(folder.resolve())] * 2
+
+
 def _srt_works() -> bool:
     if not shutil.which("srt"):
         return False
@@ -126,6 +180,43 @@ async def test_sandboxed_command_cannot_rewrite_the_settings(tmp_path: Path) -> 
         assert path.read_text() == before
     finally:
         path.unlink(missing_ok=True)
+
+
+@pytest.mark.skipif(not _srt_works(), reason="srt not installed or not usable here")
+async def test_rules_refer_to_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, project = tmp_path / "host", tmp_path / "project"
+    host.mkdir()
+    (project / "secrets").mkdir(parents=True)
+    (project / "secrets/key").write_text("KEY")
+    monkeypatch.chdir(host)
+
+    def make_fs(**options: Any) -> SRTFS:
+        return SRTFS(
+            cwd=project,
+            allow_all_unix_sockets=True,
+            asynchronous=True,
+            skip_instance_cache=True,
+            **options,
+        )
+
+    fs = make_fs(deny_read=["secrets"], deny_write=["fixed"])
+    await fs._pipe_file("a.txt", b"relative")
+    await fs._pipe_file(str(project / "b.txt"), b"absolute")
+    assert (project / "a.txt").read_text() == "relative"
+    assert await fs._cat_file("b.txt") == b"absolute"
+    for path in (host / "c.txt", project / "fixed"):
+        with pytest.raises(OSError, match="Failed to write"):
+            await fs._pipe_file(str(path), b"x")
+        assert not path.exists()
+    with pytest.raises(OSError, match="key"):
+        await fs._cat_file(str(project / "secrets/key"))
+    read_only = make_fs(allow_write=[])
+    with pytest.raises(OSError, match="Failed to write"):
+        await read_only._pipe_file("d.txt", b"x")
+    assert not (project / "d.txt").exists()
+    assert await read_only._cat_file("a.txt") == b"relative"
 
 
 @pytest.mark.skipif(not _srt_works(), reason="srt not installed or not usable here")
