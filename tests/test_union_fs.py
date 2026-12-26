@@ -85,6 +85,14 @@ async def test_mount_point_routing(union_fs: UnionFileSystem):
     assert await union_fs._cat_file("memory/new.txt") == b"new content"
 
 
+async def test_union_is_a_valid_mount_point():
+    mem_fs = IsolatedMemoryFileSystem()
+    mem_fs.pipe("a.txt", b"content")
+    union_fs = UnionFileSystem({"union": mem_fs, "other": IsolatedMemoryFileSystem()})
+
+    assert await union_fs._cat_file("union/a.txt") == b"content"
+
+
 async def test_nested_paths(union_fs: UnionFileSystem):
     """Test operations on nested paths."""
     listing = await union_fs._ls("memory/memdir")

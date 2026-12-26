@@ -219,9 +219,6 @@ class UnionFileSystem(BaseAsyncFileSystem[UnionPath, UnionInfo]):
         mount_point = parts[0]
         rest = parts[1] if len(parts) > 1 else ""
 
-        if mount_point == "union":
-            return self, self.root_marker
-
         if mount_point not in self.filesystems:
             msg = f"Unknown mount point: {mount_point}"
             raise ValueError(msg)
