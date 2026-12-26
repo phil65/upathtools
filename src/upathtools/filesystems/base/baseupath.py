@@ -27,6 +27,21 @@ if TYPE_CHECKING:
 _LOCAL_PROTOCOLS = ("", "file", "local", "asynclocal")
 
 
+def encode_text(data: str, encoding: str | None, errors: str | None, newline: str | None) -> bytes:
+    r"""The bytes `awrite_text` writes: `\n` is only translated to a `newline` that is given.
+
+    Not to the one of this platform, as `open()` does: the file may be on another
+    machine, and `aread_text` doesn't translate it back.
+    """
+    if not isinstance(data, str):
+        raise TypeError(f"data must be str, not {type(data).__name__}")
+    if newline not in (None, "", "\n", "\r", "\r\n"):
+        raise ValueError(f"illegal newline value: {newline!r}")
+    if newline:
+        data = data.replace("\n", newline)
+    return data.encode(encoding or "utf-8", errors or "strict")
+
+
 async def ensure_different_files(
     source: BaseUPath[Any] | AsyncUPath, target: BaseUPath[Any] | AsyncUPath
 ) -> None:
@@ -179,14 +194,10 @@ class BaseUPath[TInfoDict = dict[str, Any]](UPath):
         newline: str | None = None,
     ) -> int:
         """Asynchronously write text to file."""
-        if not isinstance(data, str):
-            raise TypeError(f"data must be str, not {type(data).__name__}")
-        # Text that can't be encoded must not empty an existing file.
-        data.encode(encoding or "utf-8", errors or "strict")
-        async with await self.aopen(
-            "w", encoding=encoding or "utf-8", errors=errors, newline=newline
-        ) as file:
-            return await file.write(data)
+        encoded_data = encode_text(data, encoding, errors, newline)
+        fs = await self.afs()
+        await fs._pipe_file(self.path, encoded_data)
+        return len(data)
 
     async def aexists(self) -> bool:
         """Asynchronously check if path exists."""
@@ -303,7 +314,7 @@ class BaseUPath[TInfoDict = dict[str, Any]](UPath):
         from upathtools.filesystems.base.file_objects import _open_path_file
 
         return await _open_path_file(
-            await self.afs(), self.path, mode, buffering, encoding, errors, newline, **kwargs
+            self, await self.afs(), mode, buffering, encoding, errors, newline, **kwargs
         )
 
     def _async_target(self, target: JoinablePathLike) -> BaseUPath[Any] | AsyncUPath:

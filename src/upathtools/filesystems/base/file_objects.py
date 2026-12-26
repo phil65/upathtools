@@ -1,7 +1,10 @@
 """Base File objects."""
 
+import asyncio
+import contextlib
 import io
 from typing import (
+    IO,
     TYPE_CHECKING,
     Any,
     Literal,
@@ -14,10 +17,13 @@ from typing import (
 
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer
+    from collections.abc import Buffer, Callable
 
     from fsspec.asyn import AsyncFileSystem
     from fsspec.spec import AbstractFileSystem
+    from upath import UPath
+
+    from upathtools.async_upath import AsyncUPath
 
 
 class FileInfo(TypedDict):
@@ -420,17 +426,94 @@ class _AsyncTextFile:
         raise StopAsyncIteration
 
 
+class _AsyncThreadFile:
+    """Async I/O on a regular (sync) file object, whose calls run in a thread.
+
+    For files that need the real thing instead of a buffered copy: `x` and `a` are only
+    safe with the flags of the operating system.
+    """
+
+    def __init__(self, file: IO[Any], mode: str) -> None:
+        self._file = file
+        self._lock = asyncio.Lock()  # file objects are not made for several threads
+        self.mode = mode
+
+    def __getattr__(self, name: str) -> Any:
+        """What does no I/O (`closed`, `encoding`, `tell`, `seek`, ...) is the file's own."""
+        if name == "_file":  # not set yet
+            raise AttributeError(name)
+        return getattr(self._file, name)
+
+    def readable(self) -> bool:
+        return self._open_file().readable()
+
+    def writable(self) -> bool:
+        return self._open_file().writable()
+
+    def _open_file(self) -> IO[Any]:
+        if self._file.closed:  # not checked by every file object
+            raise ValueError("I/O operation on closed file")
+        return self._file
+
+    async def _run[**P, T](self, func: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+        async with self._lock:
+            return await asyncio.to_thread(func, *args, **kwargs)
+
+    async def read(self, size: int = -1) -> Any:
+        return await self._run(self._file.read, size)
+
+    async def readline(self, size: int = -1) -> Any:
+        return await self._run(self._file.readline, size)
+
+    async def readlines(self, hint: int = -1) -> list[Any]:
+        return await self._run(self._file.readlines, hint)
+
+    async def write(self, data: Any) -> int:
+        return await self._run(self._file.write, data)
+
+    async def writelines(self, lines: list[Any]) -> None:
+        await self._run(self._file.writelines, lines)
+
+    async def flush(self) -> None:
+        await self._run(self._file.flush)
+
+    async def close(self) -> None:
+        await self._run(self._file.close)
+
+    async def __aenter__(self) -> Self:
+        self._open_file()
+        return self
+
+    async def __aexit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+        await self.close()
+
+    def __aiter__(self) -> Self:
+        return self
+
+    async def __anext__(self) -> Any:
+        if line := await self.readline():
+            return line
+        raise StopAsyncIteration
+
+
 async def _open_path_file(
+    path: UPath | AsyncUPath,
     fs: AsyncFileSystem,
-    path: str,
     mode: str,
     buffering: int,
     encoding: str | None,
     errors: str | None,
     newline: str | None,
+    compression: str | None = None,
     **kwargs: Any,
 ) -> Any:
-    """Open a path without passing text-only options to binary async backends."""
+    """Open a path of an async filesystem, always as an async file object.
+
+    Binary files are the backend's own, without the text-only options. Text on disk and
+    compressed files use regular file objects in threads, any other text a buffer.
+    """
+    from upathtools.filesystems.base.wrapper import _local_file
+
     if (
         not mode
         or set(mode) - set("rwaxbt+")
@@ -439,20 +522,31 @@ async def _open_path_file(
         or ("b" in mode and "t" in mode)
     ):
         raise ValueError(f"Invalid mode: {mode!r}")
-    if "b" in mode:
-        if encoding is not None or errors is not None or newline is not None:
-            raise ValueError("Binary mode does not take encoding, errors or newline")
-        try:
-            return await fs.open_async(path, mode=mode, **kwargs)
-        except NotImplementedError:
-            file = AsyncBufferedFile(fs, path, mode, **kwargs)
-            await file._ensure_loaded()
-            return file
-    if buffering == 0:
+    binary = "b" in mode
+    if binary and (encoding is not None or errors is not None or newline is not None):
+        raise ValueError("Binary mode does not take encoding, errors or newline")
+    if not binary and buffering == 0:
         raise ValueError("Unbuffered text I/O is not supported")
-    raw = AsyncBufferedFile(fs, path, mode.replace("t", "") + "b", **kwargs)
+    if compression is not None:
+        kwargs["compression"] = compression
+        if not binary:
+            kwargs |= {"encoding": encoding, "errors": errors, "newline": newline}
+        file = await asyncio.to_thread(lambda: path.open(mode, **kwargs))
+        return _AsyncThreadFile(file, mode)
+    if binary:
+        with contextlib.suppress(NotImplementedError):
+            return await fs.open_async(path.path, mode=mode, **kwargs)
+    if (local := _local_file(fs, path.path)) is not None:
+        local_fs, file_path = local
+        if local_fs.auto_mkdir and "r" not in mode:
+            parent = local_fs._parent(file_path)
+            await asyncio.to_thread(local_fs.makedirs, parent, exist_ok=True)
+        file = await asyncio.to_thread(open, file_path, mode, buffering, encoding, errors, newline)
+        return _AsyncThreadFile(file, mode)
+    raw_mode = mode if binary else mode.replace("t", "") + "b"
+    raw = AsyncBufferedFile(fs, path.path, raw_mode, **kwargs)
     await raw._ensure_loaded()
-    return _AsyncTextFile(raw, mode, encoding, errors, newline)
+    return raw if binary else _AsyncTextFile(raw, mode, encoding, errors, newline)
 
 
 class BufferedWriter(io.BufferedIOBase):

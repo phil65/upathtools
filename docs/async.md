@@ -133,10 +133,18 @@ async def file_operations():
     # Move file
     moved = await source.amove(target)
     
-    # Open file: returns an async file object (AsyncBufferedFile) for
-    # upathtools filesystems, otherwise a regular (sync) file object
-    f = await source.aopen("rb")
+    # Open file: always an async file object
+    async with await source.aopen("r", encoding="utf-8") as f:
+        async for line in f:
+            print(line)
 ```
+
+`aopen()` returns an async file object on every filesystem: use `async with`, and await
+`read()`, `write()`, `flush()` and `close()`; `seek()` and `tell()` are regular methods.
+Local files are real files (so `"x"` and `"a"` are safe with several writers), and
+`compression="gzip"` or `"infer"` works as with `UPath.open()`. On filesystems without
+file objects of their own, the whole file is kept in memory and written by `flush()` and
+`close()`.
 
 ## Batch Operations
 

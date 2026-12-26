@@ -5,7 +5,11 @@ from typing import TYPE_CHECKING, Any, Self
 
 from upath.extensions import ProxyUPath
 
-from upathtools.filesystems.base.baseupath import ensure_different_files, resolve_target
+from upathtools.filesystems.base.baseupath import (
+    encode_text,
+    ensure_different_files,
+    resolve_target,
+)
 from upathtools.filesystems.base.protocols import SupportsRmdir
 
 
@@ -72,14 +76,10 @@ class AsyncUPath(ProxyUPath):
         newline: str | None = None,
     ) -> int:
         """Asynchronously write text to file."""
-        if not isinstance(data, str):
-            raise TypeError(f"data must be str, not {type(data).__name__}")
-        # Text that can't be encoded must not empty an existing file.
-        data.encode(encoding or "utf-8", errors or "strict")
-        async with await self.aopen(
-            "w", encoding=encoding or "utf-8", errors=errors, newline=newline
-        ) as file:
-            return await file.write(data)
+        encoded_data = encode_text(data, encoding, errors, newline)
+        fs = await self.afs()
+        await fs._pipe_file(self.path, encoded_data)
+        return len(data)
 
     async def aexists(self) -> bool:
         """Asynchronously check if path exists."""
@@ -199,7 +199,7 @@ class AsyncUPath(ProxyUPath):
         from upathtools.filesystems.base.file_objects import _open_path_file
 
         return await _open_path_file(
-            await self.afs(), self.path, mode, buffering, encoding, errors, newline, **kwargs
+            self, await self.afs(), mode, buffering, encoding, errors, newline, **kwargs
         )
 
     def _async_target(self, target: JoinablePathLike) -> AsyncUPath:

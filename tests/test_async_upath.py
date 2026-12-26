@@ -3,13 +3,14 @@
 from typing import Any
 
 import fsspec
+from fsspec.implementations.local import LocalFileSystem
 import pytest
 from upath import UPath
 from upath.registry import register_implementation
 
 from upathtools import AsyncUPath
 from upathtools.filesystems import AsyncLocalFileSystem, IsolatedMemoryFileSystem
-from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath
+from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, WrapperFileSystem
 from upathtools.filesystems.base.baseupath import resolve_target
 
 
@@ -300,8 +301,27 @@ async def test_awrite_text_newline(file_path, newline, tmp_path):
     text = "hé\nlast\r\n"
     expected = tmp_path / "expected.txt"
     assert await file_path.awrite_text(text, encoding="utf-16", newline=newline) == len(text)
-    expected.write_text(text, encoding="utf-16", newline=newline)
+    # without a newline nothing is translated, also not on Windows
+    expected.write_text(text, encoding="utf-16", newline=newline or "")
     assert await file_path.aread_bytes() == expected.read_bytes()
+
+
+async def test_awrite_text_is_read_back_unchanged_on_windows(file_path, monkeypatch):
+    import _pyio
+    import io
+
+    monkeypatch.setattr(io, "TextIOWrapper", _pyio.TextIOWrapper)  # uses os.linesep
+    monkeypatch.setattr("os.linesep", "\r\n")
+    await file_path.awrite_text("a\nb\n")
+    assert await file_path.aread_bytes() == b"a\nb\n"
+    assert await file_path.aread_text() == "a\nb\n"
+
+
+async def test_awrite_text_rejects_an_unknown_newline(file_path):
+    await file_path.awrite_bytes(b"keep")
+    with pytest.raises(ValueError, match="newline"):
+        await file_path.awrite_text("a", newline="\t")
+    assert await file_path.aread_bytes() == b"keep"
 
 
 @pytest.mark.parametrize("data", [b"bad", None, 1])
@@ -342,3 +362,94 @@ async def test_aopen_keeps_backend_errors_and_options(monkeypatch):
     with pytest.raises(PermissionError) as exc:
         await path.aopen("r", custom="value")
     assert exc.value is failure
+
+
+@pytest.fixture(params=["proxy", "base", "bound", "mounted"])
+def disk_path(request, tmp_path):
+    """A path to `data.txt` on disk, through the filesystems that lead there."""
+    file = tmp_path / "data.txt"
+    match request.param:
+        case "proxy":
+            return AsyncUPath(file)
+        case "base":
+            return _local_path(file)
+        case "bound":  # to a sync filesystem
+            path = UPath(file)
+            assert path.fs
+            return AsyncUPath._from_upath(path)
+        case _:
+            fs = WrapperFileSystem(IsolatedMemoryFileSystem())
+            fs.mount("/disk", fs=LocalFileSystem(), root=tmp_path.as_posix())
+            return fs.get_upath("/disk/data.txt", as_async=True)
+
+
+@pytest.mark.parametrize("mode", ["a", "ab"])
+async def test_aopen_append_keeps_the_lines_of_other_writers(disk_path, tmp_path, mode):
+    def line(text):
+        return text.encode() if "b" in mode else text
+
+    async with await disk_path.aopen(mode) as first, await disk_path.aopen(mode) as second:
+        await first.write(line("1"))
+        await first.flush()
+        await second.write(line("2"))
+        await second.flush()
+        await first.write(line("3"))
+    assert (tmp_path / "data.txt").read_bytes() == b"123"
+
+
+@pytest.mark.parametrize("mode", ["x", "xb"])
+async def test_aopen_exclusive_creation_has_one_winner(disk_path, tmp_path, mode):
+    async with await disk_path.aopen(mode) as file:
+        with pytest.raises(FileExistsError):
+            await disk_path.aopen(mode)
+        await file.write(b"first" if "b" in mode else "first")
+    assert (tmp_path / "data.txt").read_bytes() == b"first"
+
+
+async def test_aopen_exclusive_creation_does_not_follow_a_broken_link(disk_path, tmp_path):
+    try:
+        (tmp_path / "data.txt").symlink_to(tmp_path / "target.txt")
+    except OSError:  # Windows without the privilege to create symlinks
+        pytest.skip("cannot create symlinks")
+    with pytest.raises(FileExistsError):
+        await disk_path.aopen("x")
+    assert not (tmp_path / "target.txt").exists()
+
+
+async def test_aopen_for_writing_fails_at_once_without_a_folder(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        await AsyncUPath(tmp_path / "missing" / "a.txt").aopen("w")
+    path = AsyncLocalFileSystem(auto_mkdir=True).get_upath(str(tmp_path / "made" / "a.txt"))
+    async with await path.aopen("w") as file:
+        await file.write("a")
+    assert (tmp_path / "made" / "a.txt").read_text() == "a"
+
+
+async def test_aopen_does_not_leave_the_root(tmp_path):
+    (tmp_path / "root").mkdir()
+    fs = WrapperFileSystem(IsolatedMemoryFileSystem())
+    fs.mount("/disk", fs=LocalFileSystem(), root=(tmp_path / "root").as_posix())
+    path = fs.get_upath("/disk/../secret.txt", as_async=True)
+    with pytest.raises(ValueError, match="escapes"):
+        await path.aopen("w")
+    assert not (tmp_path / "secret.txt").exists()
+
+
+@pytest.mark.parametrize("compression", ["gzip", "infer"])
+@pytest.mark.parametrize("on_disk", [True, False])
+async def test_aopen_compression(tmp_path, on_disk, compression):
+    import gzip
+
+    memory = IsolatedMemoryFileSystem().get_upath("/a.gz", as_async=True)
+    path = AsyncUPath(tmp_path / "a.gz") if on_disk else memory
+    async with await path.aopen("w", compression=compression, encoding="utf-8") as file:
+        await file.write("hé\n")
+        await file.writelines(["2\n", "3"])
+    assert gzip.decompress(await path.aread_bytes()).decode().splitlines() == ["hé", "2", "3"]
+    async with await path.aopen("r", compression=compression, encoding="utf-8") as file:
+        assert [line async for line in file] == ["hé\n", "2\n", "3"]
+    async with await path.aopen("wb", compression=compression) as file:
+        await file.write(b"bytes")
+    assert gzip.decompress(await path.aread_bytes()) == b"bytes"
+    async with await path.aopen("rb", compression=compression) as file:
+        assert await file.read() == b"bytes"
