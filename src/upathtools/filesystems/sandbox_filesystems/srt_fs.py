@@ -123,6 +123,7 @@ class SRTFS(BaseAsyncFileSystem[SRTPath, SRTInfo]):
         allow_write: list[str] | None = None,
         deny_write: list[str] | None = None,
         timeout: float | None = None,
+        cwd: str | os.PathLike[str] | None = None,
         **kwargs: Any,
     ) -> None:
         """Initialize SRT filesystem.
@@ -134,9 +135,13 @@ class SRTFS(BaseAsyncFileSystem[SRTPath, SRTInfo]):
             allow_all_unix_sockets: Allow all Unix sockets
             allow_local_binding: Allow binding to localhost ports
             deny_read: Paths blocked from reading
-            allow_write: Paths where writes are permitted
+            allow_write: Paths where writes are permitted (default: the working directory;
+                an empty list: no write access)
             deny_write: Paths denied within allowed write paths
             timeout: Command execution timeout in seconds
+            cwd: Working directory of the commands, which relative paths and relative
+                entries of the rules refer to (default: the one of this process). `~` is
+                the home directory.
             **kwargs: Additional filesystem options
         """
         super().__init__(**kwargs)
@@ -146,9 +151,11 @@ class SRTFS(BaseAsyncFileSystem[SRTPath, SRTInfo]):
         self._allow_all_unix_sockets = allow_all_unix_sockets
         self._allow_local_binding = allow_local_binding
         self._deny_read = deny_read or []
-        self._allow_write = allow_write or ["."]
+        self._allow_write = ["."] if allow_write is None else allow_write
         self._deny_write = deny_write or []
         self._timeout = timeout
+        # Absolute, so that a later chdir() of this process doesn't change it
+        self._cwd = None if cwd is None else Path(cwd).expanduser().absolute()
         self._settings_file: Path | None = None
         self._command_provider: OSCommandProvider | None = None
 
@@ -186,6 +193,7 @@ class SRTFS(BaseAsyncFileSystem[SRTPath, SRTInfo]):
         wrapped = shlex.join(["srt", "--settings", str(settings_file), "-c", command])
         proc = await asyncio.create_subprocess_shell(
             wrapped,
+            cwd=self._cwd,  # srt resolves relative entries of its settings against it
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,  # its own process group, for _kill
@@ -203,6 +211,10 @@ class SRTFS(BaseAsyncFileSystem[SRTPath, SRTInfo]):
             stderr.decode() if stderr else "",
             proc.returncode or 0,
         )
+
+    def _update_loop_copy(self, copy: SRTFS) -> None:
+        # Made from the arguments, where a relative directory is still relative
+        copy._cwd = self._cwd
 
     @staticmethod
     def _get_kwargs_from_urls(path: str) -> dict[str, Any]:

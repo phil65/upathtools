@@ -1,7 +1,14 @@
 """Tests for MCPToolsFileSystem."""
 
+import ast
+import inspect
 from pathlib import Path
+import sys
+from types import ModuleType
+from typing import Any
 
+from fastmcp import Client, FastMCP
+from mcp.types import Tool
 import pytest
 
 from upathtools.filesystems.remote_filesystems.mcp_tools_fs import MCPToolsFileSystem
@@ -140,3 +147,101 @@ async def test_generated_code_is_valid_python(fs: MCPToolsFileSystem):
         content = await fs._cat_file(filename)
         code = content.decode("utf-8")
         compile(code, filename, "exec")
+
+
+def _run(
+    code: str, monkeypatch: pytest.MonkeyPatch
+) -> tuple[dict[str, Any], list[tuple[str, dict[str, Any]]]]:
+    """Execute a generated module: its names, and the list its tool calls end up in."""
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def call_mcp_tool(tool_name: str, arguments: dict[str, Any]) -> None:
+        calls.append((tool_name, arguments))
+
+    client = ModuleType("_client")
+    client.call_mcp_tool = call_mcp_tool  # ty: ignore[unresolved-attribute]
+    monkeypatch.setitem(sys.modules, "_client", client)
+    namespace: dict[str, Any] = {}
+    exec(compile(code, "tool.py", "exec"), namespace)
+    return namespace, calls
+
+
+# Quotes, backslashes and control characters in every position
+TEXTS = [
+    'Search for "words"',
+    '"quoted"',
+    'Say """triple""" and """',
+    "ends with a backslash \\",
+    'both \\"""\nx = 1\n\\"',
+    "a regex: \\d+\\N",
+    "lines\r\n\tand\x00 more\u2028\u202e",
+    "Gr\u00f6\u00dfe {braces} {tool_name} \U0001f600",
+]
+
+
+@pytest.mark.parametrize("stubs_only", [False, True])
+@pytest.mark.parametrize("text", TEXTS)
+async def test_texts_of_the_server_stay_texts(
+    text: str, stubs_only: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Descriptions and names are docstrings and strings in the file, whatever they contain."""
+    schema = {"type": "object", "properties": {text: {"type": "string"}}, "required": [text]}
+    tool = Tool(name=text, description=text, input_schema=schema)
+    fs = MCPToolsFileSystem(client=Client(FastMCP("server")), stubs_only=stubs_only)
+    fs._tools_cache, fs._cache_valid = {text: tool}, True
+    [_, name] = await fs._ls("", detail=False)
+    assert "/" not in name
+    code = (await fs._cat_file(name)).decode()
+
+    docstring, future, typing_import, function = ast.parse(code).body
+    assert isinstance(docstring, ast.Expr)
+    assert isinstance(future, ast.ImportFrom)
+    assert isinstance(typing_import, ast.ImportFrom)
+    assert isinstance(function, ast.AsyncFunctionDef)
+    assert ast.get_docstring(function, clean=False) == text
+    if not stubs_only:
+        namespace, calls = _run(code, monkeypatch)
+        await namespace[function.name]("value")
+        assert calls == [(text, {text: "value"})]
+
+
+async def test_names_that_are_no_identifiers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tools of ordinary servers: names with a dash, keywords, optional before required."""
+    server = FastMCP("server")
+
+    @server.tool(name="my-tool", description="Mine.")
+    def my_tool(limit: int = 3, *, query: str) -> str:
+        return query * limit
+
+    async with Client(server) as client:
+        fs = MCPToolsFileSystem(client=client)
+        assert await fs._ls("", detail=False) == ["_client.py", "my-tool.py"]
+        namespace, calls = _run((await fs._cat_file("my-tool.py")).decode(), monkeypatch)
+        await namespace["my_tool"](query="x")
+        await namespace["my_tool"]("x", 2)
+        assert calls == [
+            ("my-tool", {"query": "x"}),
+            ("my-tool", {"query": "x", "limit": 2}),
+        ]
+
+    names = ["a-b", "a_b", "class", "1st", "call_mcp_tool", "arguments", "", "\uff43lass", "a b"]
+    schema = {"type": "object", "properties": dict.fromkeys(names, True), "required": names}
+    fs._tools_cache["async"] = Tool(name="async", description=None, input_schema=schema)
+    namespace, calls = _run((await fs._cat_file("async.py")).decode(), monkeypatch)
+    function = namespace["async_"]
+    assert list(inspect.signature(function).parameters) == [
+        "a_b", "a_b_2", "class_", "_1st", "call_mcp_tool_2", "arguments", "_", "class__2", "a_b_3"
+    ]  # fmt: skip
+    await function(*range(len(names)))
+    assert calls == [("async", dict(zip(names, range(len(names)))))]
+
+
+async def test_tool_name_with_a_separator_is_one_file() -> None:
+    fs = MCPToolsFileSystem(client=Client(FastMCP("server")))
+    names = ["group/tool", "../tool", "a\\b", "100%2F"]
+    fs._cache_valid = True
+    fs._tools_cache = {n: Tool(name=n, input_schema={"type": "object"}) for n in names}
+    files = (await fs._ls("", detail=False))[1:]
+    assert not [f for f in files if "/" in f or "\\" in f]
+    assert [(await fs._info(f))["tool_name"] for f in files] == names
+    assert (await fs._info("group/tool.py"))["tool_name"] == "group/tool"

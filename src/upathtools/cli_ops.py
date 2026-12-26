@@ -7,7 +7,9 @@ All async functions have sync wrappers for convenience.
 import asyncio
 from dataclasses import dataclass, field
 import fnmatch
+import os
 import re
+import shutil
 import stat
 from typing import TYPE_CHECKING, Any, Literal, overload
 
@@ -241,6 +243,12 @@ def _matches_filters(path: UPath, include: str | None, exclude: str | None) -> b
     return not (exclude and fnmatch.fnmatch(name, exclude))
 
 
+def _split_lines(data: bytes) -> list[bytes]:
+    """The lines of a file; the break at the end of the last one doesn't start another."""
+    lines = data.split(b"\n")
+    return lines if lines[-1] else lines[:-1]
+
+
 def _is_binary(data: bytes) -> bool:
     """Check if data appears to be binary (contains a NUL byte in the first 8KB)."""
     return b"\x00" in data[:8192]
@@ -466,15 +474,12 @@ async def ahead(
     errors: str = "replace",
     as_bytes: bool = False,
 ) -> str | bytes:
-    """Get first n lines of a file asynchronously."""
+    """Get first n lines of a file asynchronously, or all but the last -n if n is negative."""
     resolved = _resolve_path(path, base)
     data = await asyncio.to_thread(resolved.read_bytes)
 
-    if n <= 0:
-        return b"" if as_bytes else ""
-
     if as_bytes:
-        byte_lines = data.split(b"\n")[:n]
+        byte_lines = _split_lines(data)[:n]
         return b"\n".join(byte_lines)
 
     text = data.decode(encoding, errors=errors)
@@ -519,11 +524,12 @@ async def atail(
     resolved = _resolve_path(path, base)
     data = await asyncio.to_thread(resolved.read_bytes)
 
-    if n <= 0:
+    n = abs(n)  # `tail -n -5` is `tail -n 5`
+    if n == 0:
         return b"" if as_bytes else ""
 
     if as_bytes:
-        byte_lines = data.split(b"\n")[-n:]
+        byte_lines = _split_lines(data)[-n:]
         return b"\n".join(byte_lines)
 
     text = data.decode(encoding, errors=errors)
@@ -761,8 +767,36 @@ async def amkdir(
     await asyncio.to_thread(resolved.mkdir, parents=parents, exist_ok=exist_ok, mode=mode)
 
 
+def _contains(folder: UPath, path: UPath) -> bool | None:
+    """Whether path is inside of folder, or None if they are the same (also via links, mounts)."""
+    from upathtools.filesystems.base.wrapper import _is_inside, _resolve_identity
+
+    *storage, folder_path = _resolve_identity(folder.fs, folder.path)
+    *other_storage, inner_path = _resolve_identity(path.fs, path.path)
+    if storage != other_storage:
+        return False
+    return None if inner_path == folder_path else _is_inside(inner_path, {folder_path})
+
+
+def _is_link(path: UPath) -> bool:
+    """Whether path is a symbolic link, also on a mounted local filesystem or a broken one."""
+    from upathtools.filesystems.base.wrapper import _resolve_identity
+
+    kind, _, real = _resolve_identity(path.fs, path.path)
+    parent_kind, _, real_parent = _resolve_identity(path.parent.fs, path.parent.path)
+    if kind != "local" or parent_kind != "local":  # e.g. in a sandbox: what info() says
+        return path.is_symlink()
+    return real != os.path.normcase(f"{real_parent.rstrip('/')}/{path.name}").replace("\\", "/")
+
+
 async def _arm_resolved(resolved: UPath, *, recursive: bool = False, force: bool = False) -> None:
-    """Remove an already-resolved UPath."""
+    """Remove an already-resolved UPath. Symlinks are removed themselves, never followed."""
+    from fsspec.implementations.local import LocalFileSystem
+
+    # stat() follows links: a link to a directory looks like one, a broken one doesn't exist
+    if await asyncio.to_thread(_is_link, resolved):
+        await asyncio.to_thread(resolved.fs.rm_file, resolved.path)
+        return
     try:
         stat_result = await asyncio.to_thread(resolved.stat)
     except OSError, ValueError:
@@ -770,17 +804,20 @@ async def _arm_resolved(resolved: UPath, *, recursive: bool = False, force: bool
             return
         raise FileNotFoundError(f"Path not found: {resolved}") from None
 
-    if stat.S_ISDIR(stat_result.st_mode):
-        if not recursive:
-            msg = f"Cannot remove directory without recursive=True: {resolved}"
-            raise IsADirectoryError(msg)
-        children = await asyncio.to_thread(_list_children, resolved)
-        for child in children:
-            await _arm_resolved(child, recursive=True, force=force)
-        if await asyncio.to_thread(resolved.exists):
-            await asyncio.to_thread(resolved.rmdir)
-    else:
+    if not stat.S_ISDIR(stat_result.st_mode):
         await asyncio.to_thread(resolved.unlink)
+        return
+    if not recursive:
+        msg = f"Cannot remove directory without recursive=True: {resolved}"
+        raise IsADirectoryError(msg)
+    if isinstance(resolved.fs, LocalFileSystem):
+        await asyncio.to_thread(shutil.rmtree, resolved.path)
+        return
+    children = await asyncio.to_thread(_list_children, resolved)
+    for child in children:
+        await _arm_resolved(child, recursive=True, force=force)
+    if await asyncio.to_thread(resolved.exists):
+        await asyncio.to_thread(resolved.rmdir)
 
 
 async def arm(
@@ -790,7 +827,15 @@ async def arm(
     recursive: bool = False,
     force: bool = False,
 ) -> None:
-    """Remove file or directory asynchronously."""
+    """Remove file or directory asynchronously.
+
+    Symlinks are removed themselves, never followed.
+    """
+    # Like rm: `link/.` is what the link points to
+    stripped = path.replace(os.sep, "/").rstrip("/")
+    if stripped != "." and stripped.rpartition("/")[2] in (".", ".."):
+        msg = f"Refusing to remove '.' or '..': {path}"
+        raise OSError(msg)
     await _arm_resolved(_resolve_path(path, base), recursive=recursive, force=force)
 
 
@@ -802,6 +847,8 @@ async def _acp_resolved(
     force: bool = False,
 ) -> None:
     """Copy an already-resolved UPath to another UPath."""
+    from upathtools.filesystems.base.rooted import check_found_name
+
     try:
         src_stat = await asyncio.to_thread(src_resolved.stat)
     except OSError, ValueError:
@@ -825,6 +872,8 @@ async def _acp_resolved(
         await asyncio.to_thread(dst_resolved.mkdir, parents=True, exist_ok=True)
         children = await asyncio.to_thread(_list_children, src_resolved)
         for child in children:
+            check_found_name(child.name)
+        for child in children:
             await _acp_resolved(
                 child,
                 dst_resolved / child.name,
@@ -846,12 +895,12 @@ async def acp(
     force: bool = False,
 ) -> None:
     """Copy file or directory asynchronously."""
-    await _acp_resolved(
-        _resolve_path(src, base),
-        _resolve_path(dst, base),
-        recursive=recursive,
-        force=force,
-    )
+    src_resolved = _resolve_path(src, base)
+    dst_resolved = _resolve_path(dst, base)
+    if await asyncio.to_thread(_contains, src_resolved, dst_resolved):
+        msg = f"Cannot copy {src_resolved} into itself: {dst_resolved}"
+        raise OSError(msg)
+    await _acp_resolved(src_resolved, dst_resolved, recursive=recursive, force=force)
 
 
 async def amv(
@@ -880,11 +929,23 @@ async def amv(
             msg = f"Destination exists: {dst_resolved}"
             raise FileExistsError(msg)
 
+    # Not left to the filesystem: the fallback below would remove the copy with the source
+    inside = await asyncio.to_thread(_contains, src_resolved, dst_resolved)
+    if inside is None:
+        return
+    if inside:
+        if await asyncio.to_thread(src_resolved.is_symlink):  # into the folder it points to
+            await asyncio.to_thread(src_resolved.rename, dst_resolved)
+            return
+        msg = f"Cannot move {src_resolved} into itself: {dst_resolved}"
+        raise OSError(msg)
+
     try:
         await asyncio.to_thread(src_resolved.rename, dst_resolved)
     except OSError, NotImplementedError:
         src_is_dir = stat.S_ISDIR(src_stat.st_mode)
-        await _acp_resolved(src_resolved, dst_resolved, recursive=src_is_dir, force=force)
+        # The target was checked above: what is there now is what the failed rename copied
+        await _acp_resolved(src_resolved, dst_resolved, recursive=src_is_dir, force=True)
         await _arm_resolved(src_resolved, recursive=True, force=True)
 
 

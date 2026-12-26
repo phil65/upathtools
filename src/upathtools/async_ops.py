@@ -8,7 +8,7 @@ import os
 import posixpath
 import re
 import threading
-from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeGuard, overload
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard, overload
 import weakref
 
 from fsspec.asyn import AsyncFileSystem
@@ -33,9 +33,11 @@ _GREP_BATCH_SIZE = 16
 # work on the loop they were created on. Per loop the most recently used ones are
 # kept (LRU). Loops are held weakly; a filesystem that references its loop (an HTTP
 # session) keeps it alive until a closed loop is noticed: then its entry is dropped.
+# An entry holds the instance it is a copy of (None for a protocol) next to the copy: its
+# key contains that instance's address, which must not be reused while the entry exists.
 _LOOP_FS_CACHE_SIZE = 64
 _loop_fs_cache: weakref.WeakKeyDictionary[
-    asyncio.AbstractEventLoop, OrderedDict[str, AsyncFileSystem]
+    asyncio.AbstractEventLoop, OrderedDict[str, tuple[AsyncFileSystem, AsyncFileSystem | None]]
 ] = weakref.WeakKeyDictionary()
 _loop_fs_cache_lock = threading.Lock()
 # fsspec's instance cache is per thread, not per loop: skipped. These options (and the
@@ -43,8 +45,13 @@ _loop_fs_cache_lock = threading.Lock()
 _OWN_OPTIONS = ("asynchronous", "skip_instance_cache", "loop")
 
 
-def _fs_for_loop(key: str, create: Callable[[], AsyncFileSystem]) -> AsyncFileSystem:
-    """The async filesystem cached under `key` for the running event loop."""
+def _fs_for_loop(
+    key: str, create: Callable[[], AsyncFileSystem], original: AsyncFileSystem | None = None
+) -> AsyncFileSystem:
+    """The async filesystem cached under `key` for the running event loop.
+
+    `original` is the instance the filesystem is a copy of, kept alive with it.
+    """
     loop = asyncio.get_running_loop()
     with _loop_fs_cache_lock:
         for cached_loop in [lp for lp in _loop_fs_cache if lp.is_closed()]:
@@ -52,12 +59,12 @@ def _fs_for_loop(key: str, create: Callable[[], AsyncFileSystem]) -> AsyncFileSy
         cache = _loop_fs_cache.get(loop)
         if cache is None:
             cache = _loop_fs_cache[loop] = OrderedDict()
-        if (fs := cache.get(key)) is not None:
+        if (entry := cache.get(key)) is not None:
             cache.move_to_end(key)
-            return fs
+            return entry[0]
     fs = create()
     with _loop_fs_cache_lock:
-        fs = cache.setdefault(key, fs)
+        fs, _ = cache.setdefault(key, (fs, original))
         cache.move_to_end(key)
         while len(cache) > _LOOP_FS_CACHE_SIZE:
             cache.popitem(last=False)
@@ -68,61 +75,52 @@ def _fs_for_protocol(protocol: str, storage_options: Mapping[str, Any]) -> Async
     """Async filesystem for a protocol, cached per running event loop."""
     from fsspec.utils import tokenize
 
-    key = tokenize("protocol", protocol, dict(storage_options))
+    key = tokenize("protocol", protocol, _reveal(dict(storage_options)))
     return _fs_for_loop(key, lambda: _create_async_fs(protocol, storage_options))
+
+
+def _reveal(value: Any) -> Any:
+    """`value` with the content of each pydantic `SecretStr`: their texts are all the same.
+
+    Only for `tokenize()`, which returns a hash.
+    """
+    match value:
+        case _ if hasattr(type(value), "get_secret_value"):
+            return type(value), value.get_secret_value()
+        case dict():
+            return {k: _reveal(v) for k, v in value.items()}
+        case list() | tuple():
+            return [_reveal(v) for v in value]
+        case _:
+            return value
 
 
 def _fs_like(fs: AsyncFileSystem) -> AsyncFileSystem:
     """A copy of a loop-bound filesystem for the running loop, from its own arguments.
 
+    One per instance: instances with equal arguments can differ (each sandbox filesystem
+    without a sandbox id starts its own sandbox).
+
     A filesystem that can change later (mounts) implements `_update_loop_copy(copy)`. It is
     called every time, so that a copy made earlier follows the changes.
     """
-    from fsspec.utils import tokenize
-
     cls = type(fs)
     args = getattr(fs, "storage_args", ())
     options = {k: v for k, v in getattr(fs, "storage_options", {}).items() if k not in _OWN_OPTIONS}
-    # Equal arguments don't mean equal mounts
-    key = tokenize("instance", cls, *args, *_mutable_ids((fs, args, options)), **options)
-    # The filesystems it combines or wraps (a union's mounts, a dirfs's target):
-    # the loop-bound ones need their copies for this loop too.
+
+    # The filesystems it combines or wraps (a union's mounts, a dirfs's target): the
+    # loop-bound ones need their copies for this loop too. Not only for a new copy: the ones
+    # in an existing copy follow the changes of their filesystems here.
     args, options = _for_running_loop(args), _for_running_loop(options)
 
     def create() -> AsyncFileSystem:
         return cls(*args, asynchronous=True, skip_instance_cache=True, **options)
 
-    copy = _fs_for_loop(key, create)
-    if _is_mutable(fs):
-        copy.__dict__["_loop_copy_of"] = fs  # alive as long as its id is in a key
-        fs._update_loop_copy(copy)
-    return copy
-
-
-class _Mutable(Protocol):
-    def _update_loop_copy(self, copy: Any) -> None: ...
-
-
-def _is_mutable(fs: fsspec.AbstractFileSystem) -> TypeGuard[_Mutable]:
+    copy = _fs_for_loop(f"instance-{id(fs)}", create, original=fs)
     # looked up on the class: some filesystems pass unknown attributes to a wrapped one
-    return hasattr(type(fs), "_update_loop_copy")
-
-
-def _mutable_ids(value: Any) -> list[int]:
-    """Ids of the filesystems in `value` that implement `_update_loop_copy`."""
-    import fsspec
-
-    match value:
-        case fsspec.AbstractFileSystem():
-            own = [id(value)] if _is_mutable(value) else []
-            nested = (getattr(value, "storage_args", ()), getattr(value, "storage_options", {}))
-            return own + _mutable_ids(nested)
-        case dict():
-            return _mutable_ids(list(value.values()))
-        case list() | tuple():
-            return [found for item in value for found in _mutable_ids(item)]
-        case _:
-            return []
+    if update := getattr(cls, "_update_loop_copy", None):
+        update(fs, copy)
+    return copy
 
 
 def _for_running_loop(value: Any) -> Any:

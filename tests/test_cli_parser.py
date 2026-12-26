@@ -1,5 +1,7 @@
 """Tests for the CLI-style command interface."""
 
+import os
+
 import pytest
 from upath import UPath
 
@@ -55,6 +57,101 @@ def test_human_readable_size_keeps_fractions(size: int, expected: str):
     from upathtools.cli_ops import _human_readable_size
 
     assert _human_readable_size(size) == expected
+
+
+@pytest.mark.parametrize("kind", ["path", "file-url", "wrapped", "union"])
+@pytest.mark.parametrize("target", ["proj", "proj/link"])
+def test_rm_removes_links_not_their_targets(tmp_path, kind, target):
+    """Like `rm -r`: a link to a directory is removed itself, what it points to stays."""
+    from upathtools import cli_ops
+    from upathtools.filesystems import AsyncLocalFileSystem, UnionFileSystem
+    from upathtools.filesystems.base import WrapperFileSystem
+
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared/keep.txt").write_text("keep")
+    (tmp_path / "proj/sub").mkdir(parents=True)
+    (tmp_path / "proj/sub/file.txt").write_text("x")
+    try:
+        for link, points_to in [
+            ("proj/link", "shared"),
+            ("proj/sub/link", "shared"),
+            ("proj/sub/file_link", "shared/keep.txt"),
+            ("proj/broken", "missing"),
+        ]:
+            (tmp_path / link).symlink_to(tmp_path / points_to)
+    except OSError:
+        pytest.skip("symlinks need a privilege on Windows")
+    match kind:
+        case "path":
+            base = UPath(tmp_path)
+        case "file-url":
+            base = UPath(tmp_path.as_uri())
+        case "union":
+            fs = UnionFileSystem({"m": tmp_path.as_posix()}, asynchronous=False)
+            base = fs.get_upath("m")
+        case _:
+            fs = WrapperFileSystem(AsyncLocalFileSystem(), asynchronous=False)
+            base = fs.get_upath(tmp_path.as_posix())
+
+    cli_ops.rm(target, base, recursive=True)
+
+    assert not os.path.lexists(tmp_path / target)
+    assert (tmp_path / "shared/keep.txt").read_text() == "keep"
+    assert (tmp_path / "proj").exists() == (target != "proj")
+    if target == "proj/link":  # a link is no directory: also without recursive
+        cli_ops.rm("proj/sub/link", base)
+        assert not os.path.lexists(tmp_path / "proj/sub/link")
+        assert (tmp_path / "shared/keep.txt").read_text() == "keep"
+
+
+@pytest.mark.parametrize("kind", ["path", "local", "wrapped"])
+@pytest.mark.parametrize("recursive", [False, True])
+def test_rm_of_links_with_a_dot_and_of_broken_links(tmp_path, kind, recursive):
+    from upathtools import cli_ops
+    from upathtools.filesystems import AsyncLocalFileSystem
+    from upathtools.filesystems.base import WrapperFileSystem
+
+    (tmp_path / "shared/deep").mkdir(parents=True)
+    (tmp_path / "shared/deep/keep.txt").write_text("keep")
+    (tmp_path / "w").mkdir()
+    try:
+        (tmp_path / "w/link").symlink_to(tmp_path / "shared")
+        (tmp_path / "w/broken").symlink_to(tmp_path / "missing")
+    except OSError:
+        pytest.skip("symlinks need a privilege on Windows")
+    match kind:
+        case "path":
+            base = UPath(tmp_path / "w")
+        case "local":
+            base = AsyncLocalFileSystem().get_upath((tmp_path / "w").as_posix())
+        case _:
+            fs = WrapperFileSystem(AsyncLocalFileSystem(), asynchronous=False)
+            base = fs.get_upath((tmp_path / "w").as_posix())
+    for path in ("link/.", "link/./", "link/..", "..", "link/deep/.."):
+        with pytest.raises(OSError, match="Refusing"):
+            cli_ops.rm(path, base, recursive=recursive, force=True)
+    assert (tmp_path / "shared/deep/keep.txt").exists()
+    if kind == "wrapped":  # its info() has no broken links
+        return
+    cli_ops.rm("broken", base, recursive=recursive)
+    assert [path.name for path in (tmp_path / "w").iterdir()] == ["link"]
+    with pytest.raises(FileNotFoundError):
+        cli_ops.rm("broken", base, recursive=recursive)
+
+
+def test_rm_directory_needs_recursive(tmp_path):
+    from upathtools import cli_ops
+
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d/f.txt").touch()
+    with pytest.raises(IsADirectoryError):
+        cli_ops.rm("d", UPath(tmp_path))
+    with pytest.raises(FileNotFoundError):
+        cli_ops.rm("missing", UPath(tmp_path), recursive=True)
+    cli_ops.rm("missing", UPath(tmp_path), recursive=True, force=True)
+    cli_ops.rm("d/f.txt", UPath(tmp_path))
+    cli_ops.rm("d", UPath(tmp_path), recursive=True)
+    assert not list(tmp_path.iterdir())
 
 
 def test_cp_and_mv_respect_force_false(tmp_path):
@@ -180,3 +277,84 @@ def test_cli_parser_long_flags_all_and_types(tmp_path):
     # tail -n 0 returns empty string/bytes
     assert execute_cli("tail g/a.txt -n 0", base).data == ""
     assert execute_cli("head g/a.txt -n 0", base).data == ""
+
+    # as in GNU: all but the last lines, and the last lines
+    assert execute_cli("head -n -1 g/a.txt", base).data == "one TODO\ntwo"
+    assert execute_cli("tail -n -1 g/a.txt", base).data == "three"
+
+
+@pytest.fixture
+def aliases(tmp_path) -> UPath:
+    """Root of a union with two mounts of the same files: `s` is the folder `m/a`."""
+    from upathtools.filesystems import UnionFileSystem
+
+    (tmp_path / "a/sub").mkdir(parents=True)
+    (tmp_path / "a/x").write_text("X")
+    (tmp_path / "a/sub/y").write_text("Y")
+    mounts = {"m": tmp_path.as_posix(), "s": (tmp_path / "a").as_posix()}
+    return UnionFileSystem(mounts, asynchronous=False).get_upath("/")
+
+
+@pytest.mark.parametrize(("source", "target"), [("m/a", "s"), ("m/a", "m/a"), ("m/a/x", "s/x")])
+def test_mv_onto_itself_keeps_the_files(aliases, tmp_path, source: str, target: str):
+    from upathtools import cli_ops
+
+    cli_ops.mv(source, target, aliases, force=True)
+    assert (tmp_path / "a/x").read_text() == "X"
+    assert (tmp_path / "a/sub/y").read_text() == "Y"
+
+
+@pytest.mark.parametrize("target", ["m/a/new", "s/new", "s/sub"])
+def test_cp_and_mv_into_itself_raise(aliases, tmp_path, target: str):
+    from upathtools import cli_ops
+
+    with pytest.raises(OSError, match="into itself"):
+        cli_ops.mv("m/a", target, aliases, force=True)
+    with pytest.raises(OSError, match="into itself"):
+        cli_ops.cp("m/a", target, aliases, recursive=True, force=True)
+    assert sorted(p.name for p in (tmp_path / "a").rglob("*")) == ["sub", "x", "y"]
+
+
+def test_mv_link_into_the_folder_it_points_to(tmp_path):
+    from upathtools import cli_ops
+
+    (tmp_path / "folder").mkdir()
+    (tmp_path / "folder/x").write_text("X")
+    try:
+        (tmp_path / "link").symlink_to(tmp_path / "folder", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks need a privilege on Windows")
+    cli_ops.mv("link", "folder/link", UPath(tmp_path))
+    assert (tmp_path / "folder/link").is_symlink()
+    assert (tmp_path / "folder/x").read_text() == "X"
+
+
+def test_mv_to_another_filesystem_keeps_what_links_point_to(tmp_path):
+    from upathtools import cli_ops
+    from upathtools.filesystems import IsolatedMemoryFileSystem, UnionFileSystem
+
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared/keep.txt").write_text("keep")
+    (tmp_path / "proj").mkdir()
+    try:
+        (tmp_path / "proj/link").symlink_to(tmp_path / "shared")
+    except OSError:
+        pytest.skip("symlinks need a privilege on Windows")
+    memory = IsolatedMemoryFileSystem()
+    fs = UnionFileSystem({"m": tmp_path.as_posix(), "n": memory}, asynchronous=False)
+    cli_ops.mv("m/proj", "n/proj", fs.get_upath("/"))
+    assert (tmp_path / "shared/keep.txt").read_text() == "keep"
+    assert not (tmp_path / "proj").exists()
+    assert memory.cat_file("/proj/link/keep.txt") == b"keep"
+
+
+@pytest.mark.parametrize("data", [b"a\nb\nc\n", b"a\nb\nc", b"a\n\n", b"\n", b""])
+def test_head_and_tail_give_the_same_lines_as_bytes(tmp_path, data: bytes):
+    from upathtools import cli_ops
+
+    (tmp_path / "f").write_bytes(data)
+    base = UPath(tmp_path)
+    for n in (-2, -1, 0, 1, 2, 9):
+        for command in (cli_ops.head, cli_ops.tail):
+            text = command("f", base, n=n)
+            assert command("f", base, n=n, as_bytes=True) == text.encode()
