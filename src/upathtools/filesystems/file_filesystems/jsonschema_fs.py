@@ -37,6 +37,11 @@ class JsonSchemaInfo(TypedDict, total=False):
     definition_count: int
 
 
+def _has_children(schema: dict[str, Any]) -> bool:
+    """Whether a schema has parts that can be listed."""
+    return any(key in schema for key in ("properties", "items", "anyOf", "oneOf", "allOf"))
+
+
 class JsonSchemaPath(BaseUPath[JsonSchemaInfo]):
     """UPath implementation for browsing JSON Schema specifications."""
 
@@ -411,6 +416,12 @@ class JsonSchemaFileSystem(BaseAsyncFileFileSystem[JsonSchemaPath, JsonSchemaInf
 
         return None
 
+    def _get_entry_type(self, schema: dict[str, Any]) -> Literal["directory", "file"]:
+        """Type of a definition or variant in a listing."""
+        if self.resolve_refs:  # see _format_property_info
+            return "directory" if "properties" in schema else "file"
+        return "directory" if _has_children(schema) else "file"
+
     def _format_property_info(
         self,
         name: str,
@@ -423,7 +434,8 @@ class JsonSchemaFileSystem(BaseAsyncFileFileSystem[JsonSchemaPath, JsonSchemaInf
 
         info = JsonSchemaInfo(
             name=name,
-            type="file",
+            # Resolved references can lead back to the same schema: find() would never end
+            type="directory" if not self.resolve_refs and _has_children(prop_schema) else "file",
             size=len(json.dumps(prop_schema)),
             schema_type=schema_type,
             description=prop_schema.get("description"),
@@ -451,9 +463,12 @@ class JsonSchemaFileSystem(BaseAsyncFileFileSystem[JsonSchemaPath, JsonSchemaInf
         self, path: str, detail: bool = True, **kwargs: Any
     ) -> list[JsonSchemaInfo] | list[str]:
         """List JSON Schema contents."""
-        schema = self._load_schema()
         path = self._strip_protocol(path).strip("/")
+        return self._with_parent(path, self._list_entries(path, detail))
 
+    def _list_entries(self, path: str, detail: bool) -> list[JsonSchemaInfo] | list[str]:
+        """Entries at a path, with bare names."""
+        schema = self._load_schema()
         if not path:
             # Root level - show available sections
             items = []
@@ -585,7 +600,7 @@ class JsonSchemaFileSystem(BaseAsyncFileFileSystem[JsonSchemaPath, JsonSchemaInf
                 result.append(
                     JsonSchemaInfo(
                         name=name,
-                        type="directory" if "properties" in def_schema else "file",
+                        type=self._get_entry_type(def_schema),
                         size=len(json.dumps(def_schema)),
                         description=def_schema.get("description"),
                         schema_type=self._get_type_string(def_schema),
@@ -714,7 +729,7 @@ class JsonSchemaFileSystem(BaseAsyncFileFileSystem[JsonSchemaPath, JsonSchemaInf
                     return [
                         JsonSchemaInfo(
                             name=str(i),
-                            type="directory" if "properties" in v else "file",
+                            type=self._get_entry_type(v),
                             size=len(json.dumps(v)),
                             schema_type=self._get_type_string(v),
                             description=v.get("description"),
@@ -837,7 +852,7 @@ class JsonSchemaFileSystem(BaseAsyncFileFileSystem[JsonSchemaPath, JsonSchemaInf
         if parts[-1] in ("__raw__", "__meta__", "__schema__"):
             content = self._get_content(path)
             return JsonSchemaInfo(
-                name=parts[-1],
+                name=path,
                 type="file",
                 size=len(content),
             )
@@ -849,22 +864,16 @@ class JsonSchemaFileSystem(BaseAsyncFileFileSystem[JsonSchemaPath, JsonSchemaInf
             raise FileNotFoundError(msg)
 
         if isinstance(node, dict):
-            # It's a directory if it has properties or is a schema object
-            has_children = (
-                "properties" in node
-                or "items" in node
-                or any(k in node for k in ("anyOf", "oneOf", "allOf"))
-            )
             return JsonSchemaInfo(
-                name=parts[-1],
-                type="directory" if has_children else "file",
+                name=path,
+                type="directory" if _has_children(node) else "file",
                 size=len(json.dumps(node)),
                 description=node.get("description"),
                 schema_type=self._get_type_string(node) if isinstance(node, dict) else None,
             )
 
         return JsonSchemaInfo(
-            name=parts[-1],
+            name=path,
             type="file",
             size=len(json.dumps(node)),
         )
@@ -903,12 +912,14 @@ class JsonSchemaFileSystem(BaseAsyncFileFileSystem[JsonSchemaPath, JsonSchemaInf
 
             if isinstance(node, dict):
                 # It's a directory if it has navigable children
-                return (
-                    "properties" in node
-                    or "items" in node
-                    or any(k in node for k in ("anyOf", "oneOf", "allOf"))
-                    or parts[-1]
-                    in ("properties", "$defs", "definitions", "items", "anyOf", "oneOf", "allOf")
+                return _has_children(node) or parts[-1] in (
+                    "properties",
+                    "$defs",
+                    "definitions",
+                    "items",
+                    "anyOf",
+                    "oneOf",
+                    "allOf",
                 )
 
         except FileNotFoundError, KeyError:

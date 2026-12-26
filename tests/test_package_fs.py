@@ -59,12 +59,12 @@ def test_package_listing(example_package: str) -> None:
 
     # Verify core module
     core = next(m for m in contents if m["name"] == "core")
-    assert core["type"] == "module"
+    assert (core["type"], core["entry_kind"]) == ("file", "module")
     assert "Core functionality" in (core["doc"] or "")
 
     # Verify subpackage
     subpkg = next(m for m in contents if m["name"] == "subpkg")
-    assert subpkg["type"] == "package"
+    assert (subpkg["type"], subpkg["entry_kind"]) == ("directory", "package")
     assert "Subpackage" in (subpkg["doc"] or "")
 
     # Test simple listing
@@ -138,13 +138,13 @@ def test_info_retrieval(example_package: str) -> None:
     # Get info about core module
     core_info = fs.info("core")
     assert core_info["name"] == "core"
-    assert core_info["type"] == "module"
+    assert core_info["type"] == "file"
     assert "Core functionality" in (core_info["doc"] or "")
 
     # Get info about subpackage
     subpkg_info = fs.info("subpkg")
     assert subpkg_info["name"] == "subpkg"
-    assert subpkg_info["type"] == "package"
+    assert subpkg_info["type"] == "directory"
     assert "Subpackage" in (subpkg_info["doc"] or "")
 
 

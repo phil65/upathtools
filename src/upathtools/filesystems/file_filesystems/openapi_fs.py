@@ -20,20 +20,10 @@ class OpenApiInfo(TypedDict, total=False):
     """Info dict for OpenAPI filesystem paths."""
 
     name: Required[str]
-    type: Required[
-        Literal[
-            "section",  # noqa: PYI051
-            "special",  # noqa: PYI051
-            "info_field",  # noqa: PYI051
-            "server",  # noqa: PYI051
-            "api_path",  # noqa: PYI051
-            "component_section",  # noqa: PYI051
-            "operation",  # noqa: PYI051
-            "openapi_spec",  # noqa: PYI051
-            "tag",  # noqa: PYI051
-        ]
-        | str
-    ]
+    type: Required[str]
+    entry_kind: str
+    """What it is in the specification: "section", "special", "info_field", "server",
+    "api_path", "component_section", "operation", "openapi_spec", "tag" or "component_..."."""
     size: int
     version: str
     url: str
@@ -312,13 +302,30 @@ class OpenAPIFileSystem(BaseAsyncFileFileSystem[OpenAPIPath, OpenApiInfo]):
     @overload
     async def _ls(self, path: str, detail: bool, **kwargs: Any) -> list[str]: ...
 
-    async def _ls(  # noqa: PLR0911
+    async def _ls(
         self, path: str, detail: bool = True, **kwargs: Any
     ) -> list[OpenApiInfo] | list[str]:
         """List OpenAPI specification contents."""
         self._load_spec()
+        path = "/".join(part for part in self._strip_protocol(path).split("/") if part)
+        entries = self._list_entries(path, detail)
+        # API paths start with a slash
+        if not detail:
+            return self._with_parent(path, [str(name).lstrip("/") for name in entries])
+        infos = [info for info in entries if not isinstance(info, str)]
+        for info in infos:
+            info["name"] = info["name"].lstrip("/")
+        result = self._with_parent(path, infos)
+        for info in result:
+            info["entry_kind"] = info["type"]
+            info["type"] = "directory" if self._is_container(info["name"]) else "file"
+        return result
+
+    def _list_entries(  # noqa: PLR0911
+        self, path: str, detail: bool
+    ) -> list[OpenApiInfo] | list[str]:
+        """Entries at a path, with bare names, and the kind of entry as the type."""
         assert self._spec is not None
-        path = self._strip_protocol(path).strip("/")
         if not path:
             # Root - show main sections
             items = [
@@ -815,14 +822,15 @@ class OpenAPIFileSystem(BaseAsyncFileFileSystem[OpenAPIPath, OpenApiInfo]):
         self._load_spec()
         assert self._spec is not None
 
-        path = self._strip_protocol(path).strip("/")
+        path = "/".join(part for part in self._strip_protocol(path).split("/") if part)
 
         if not path:
             # Root spec info
             spec_content = self._get_content("").decode()
             return OpenApiInfo(
                 name=self._spec.info.title,
-                type="openapi_spec",
+                type="directory",
+                entry_kind="openapi_spec",
                 version=self._spec.openapi,
                 api_version=self._spec.info.version,
                 description=self._spec.info.description,
@@ -857,8 +865,9 @@ class OpenAPIFileSystem(BaseAsyncFileFileSystem[OpenAPIPath, OpenApiInfo]):
                                 operations.append(method.upper())  # noqa: PERF401
 
                         return OpenApiInfo(
-                            name=path_key,
-                            type="api_path",
+                            name=path,
+                            type="directory",
+                            entry_kind="api_path",
                             operations=operations,
                             description=getattr(path_obj, "description", "") or "",
                             size=len(str(path_obj.raw_element)),
@@ -878,8 +887,9 @@ class OpenAPIFileSystem(BaseAsyncFileFileSystem[OpenAPIPath, OpenApiInfo]):
                         if operation := getattr(path_obj, method, None):
                             op_info = self._get_operation_info(operation, method, path_key)
                             return OpenApiInfo(
-                                name=f"{method.upper()} {path_key}",
-                                type="operation",
+                                name=path,
+                                type="file",
+                                entry_kind="operation",
                                 size=len(str(operation.raw_element)),
                                 method=op_info.get("method"),
                                 operation_id=op_info.get("operation_id"),
@@ -901,17 +911,26 @@ class OpenAPIFileSystem(BaseAsyncFileFileSystem[OpenAPIPath, OpenApiInfo]):
                     if component_map and component_name in component_map:
                         component = component_map[component_name]
                         return OpenApiInfo(
-                            name=component_name,
-                            type=f"component_{component_type[:-1]}",
+                            name=path,
+                            type="file",
+                            entry_kind=f"component_{component_type[:-1]}",
                             size=len(str(component.raw_element)),
                             component_type=component_type,
                         )
 
+        # Everything else that a listing shows (API paths have more than one part)
+        for depth in range(len(parts)):
+            for info in await self._ls("/".join(parts[:depth])):
+                if info["name"] == path:
+                    return info
         raise FileNotFoundError(f"Path {path} not found")
 
-    async def _isdir(self, path: str) -> bool:  # noqa: PLR0911
+    async def _isdir(self, path: str) -> bool:
         """Check if path is a directory (has navigable children)."""
         self._load_spec()
+        return self._is_container(path)
+
+    def _is_container(self, path: str) -> bool:  # noqa: PLR0911
         assert self._spec is not None
         path = self._strip_protocol(path).strip("/")
         if not path:
@@ -925,13 +944,9 @@ class OpenAPIFileSystem(BaseAsyncFileFileSystem[OpenAPIPath, OpenApiInfo]):
 
         match parts[0]:
             case "paths":
-                if len(parts) == 2:  # noqa: PLR2004
-                    # /paths/{path} - has operations as children
-                    path_key = "/" + parts[1]
-                    resolved = self._resolve_path_key(path_key)
-                    return (resolved or path_key) in self._spec.paths
-                # /paths/{path}/{method} - operation is a file
-                return False
+                # /paths/{path} has operations as children, /paths/{path}/{method} is a file
+                path_key = "/" + "/".join(part for part in parts[1:] if part)
+                return self._resolve_path_key(path_key) is not None
 
             case "components":
                 if len(parts) == 2:  # noqa: PLR2004

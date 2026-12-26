@@ -65,8 +65,8 @@ def test_hierarchical_structure(example_py: Path) -> None:
     # List class members
     class_members = fs.ls("/TestClass", detail=True)
     assert len(class_members) == 2  # noqa: PLR2004
-    assert any(m["name"] == "method_one" for m in class_members)
-    assert any(m["name"] == "method_two" for m in class_members)
+    assert any(m["name"] == "TestClass/method_one" for m in class_members)
+    assert any(m["name"] == "TestClass/method_two" for m in class_members)
     # Access nested method
     method_source = fs.cat("/TestClass/method_one").decode()
     assert "Method one" in method_source
