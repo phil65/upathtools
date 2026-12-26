@@ -74,6 +74,8 @@ class AsyncUPath(ProxyUPath):
         """Asynchronously write text to file."""
         if not isinstance(data, str):
             raise TypeError(f"data must be str, not {type(data).__name__}")
+        # Text that can't be encoded must not empty an existing file.
+        data.encode(encoding or "utf-8", errors or "strict")
         async with await self.aopen(
             "w", encoding=encoding or "utf-8", errors=errors, newline=newline
         ) as file:

@@ -312,6 +312,14 @@ async def test_awrite_text_rejects_non_text_without_truncating(file_path, data):
     assert await file_path.aread_bytes() == b"keep"
 
 
+@pytest.mark.parametrize(("text", "encoding"), [("café", "ascii"), ("caf\udce9", None)])
+async def test_awrite_text_that_cannot_be_encoded_keeps_the_file(file_path, text, encoding):
+    await file_path.awrite_bytes(b"keep")
+    with pytest.raises(UnicodeEncodeError):
+        await file_path.awrite_text(text, encoding=encoding)
+    assert await file_path.aread_bytes() == b"keep"
+
+
 async def test_aunlink_missing_ok_for_each_path(file_path):
     await file_path.aunlink(missing_ok=True)
     with pytest.raises(FileNotFoundError):
