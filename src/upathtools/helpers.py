@@ -121,10 +121,9 @@ def _copy_file(source: UPath, target: UPath, exist_ok: bool) -> None:
 def clean_directory(directory: JoinablePathLike, remove_hidden: bool = False) -> None:
     """Remove the content of a directory recursively but not the directory itself."""
     folder = to_upath(directory)
-    folder_to_remove = UPath(folder)
-    if not folder_to_remove.exists():
+    if not folder.exists():
         return
-    for entry in folder_to_remove.iterdir():
+    for entry in folder.iterdir():
         if entry.name.startswith(".") and not remove_hidden:
             continue
         if entry.is_dir():

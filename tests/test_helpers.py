@@ -1,11 +1,14 @@
 """helpers.copy / clean_directory / to_upath / upath_to_fs on common inputs."""
 
 from typing import TYPE_CHECKING
+from uuid import uuid4
 import zipfile
 
+import fsspec
 import pytest
 from upath import UPath
 
+from upathtools.filesystems import IsolatedMemoryFileSystem
 from upathtools.helpers import clean_directory, copy, to_upath, upath_to_fs
 
 
@@ -51,6 +54,22 @@ def test_clean_relative_directory(src: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert sorted(p.name for p in src.iterdir()) == [".keep"]
     clean_directory("src", remove_hidden=True)
     assert list(src.iterdir()) == []
+
+
+def test_clean_directory_preserves_bound_filesystem() -> None:
+    shared = fsspec.filesystem("memory")
+    isolated = IsolatedMemoryFileSystem()
+    directory = f"/test_clean_directory_{uuid4().hex}"
+    shared_file = f"{directory}/shared.txt"
+    isolated_file = f"{directory}/isolated.txt"
+    shared.pipe_file(shared_file, b"shared")
+    isolated.pipe_file(isolated_file, b"isolated")
+
+    clean_directory(isolated.get_upath(directory))
+
+    assert not isolated.exists(isolated_file)
+    assert shared.exists(shared_file)
+    shared.rm(shared_file)
 
 
 def test_to_upath_keeps_storage_options_for_strings() -> None:
