@@ -192,3 +192,145 @@ async def test_aread_text_over_http(http_url):
     path = AsyncUPath(f"{http_url}/data.json")
     assert await path.aread_text() == '{"a": 1}'
     assert await path.aexists()
+
+
+@pytest.fixture(params=["local-base", "local-proxy", "memory-base", "memory-proxy"])
+def file_path(request, tmp_path):
+    if request.param == "local-base":
+        return _local_path(tmp_path / "data.txt")
+    if request.param == "local-proxy":
+        return AsyncUPath(tmp_path / "data.txt")
+    fs = IsolatedMemoryFileSystem()
+    return _memory_paths(fs, "/data.txt")[request.param == "memory-base"]
+
+
+@pytest.mark.parametrize("newline", [None, "", "\n", "\r", "\r\n"])
+async def test_aopen_text_reading(file_path, newline):
+    import io
+
+    content = "hé\r\nline\rlast\n".encode("utf-16")
+    await file_path.awrite_bytes(content)
+    expected = io.TextIOWrapper(io.BytesIO(content), encoding="utf-16", newline=newline)
+    async with await file_path.aopen(encoding="utf-16", newline=newline) as stream:
+        assert await stream.read(2) == expected.read(2)
+        position = stream.tell()
+        assert await stream.readline() == expected.readline()
+        stream.seek(position)
+        expected.seek(position)
+        assert await stream.readlines() == expected.readlines()
+        assert stream.encoding == expected.encoding
+    assert stream.closed
+    await stream.close()
+    with pytest.raises(ValueError, match="closed"):
+        await stream.read()
+    for check in (stream.readable, stream.writable):
+        with pytest.raises(ValueError, match="closed"):
+            check()
+    with pytest.raises(ValueError, match="closed"):
+        await stream.__aenter__()
+
+
+@pytest.mark.parametrize("mode", ["w", "a", "x", "r+"])
+async def test_aopen_text_writing(file_path, mode, tmp_path):
+    oracle = tmp_path / "oracle.txt"
+    if mode != "x":
+        content = "oldé\n".encode("utf-16")
+        await file_path.awrite_bytes(content)
+        oracle.write_bytes(content)
+    async with await file_path.aopen(mode, encoding="utf-16", newline="\r\n") as stream:
+        with oracle.open(mode, encoding="utf-16", newline="\r\n") as expected:
+            assert await stream.write("hé\n") == expected.write("hé\n")
+            if mode == "a":
+                stream.seek(0)
+                expected.seek(0)
+            await stream.writelines(["last\n", "end"])
+            expected.writelines(["last\n", "end"])
+            await stream.flush()
+            expected.flush()
+            assert await file_path.aread_bytes() == oracle.read_bytes()
+    assert await file_path.aread_bytes() == oracle.read_bytes()
+
+
+@pytest.mark.parametrize("errors", ["strict", "replace", "ignore"])
+async def test_aopen_encoding_errors(file_path, errors):
+    await file_path.awrite_bytes(b"h\xff")
+    async with await file_path.aopen(encoding="ascii", errors=errors) as stream:
+        if errors == "strict":
+            with pytest.raises(UnicodeDecodeError):
+                await stream.read()
+        else:
+            assert await stream.read() == b"h\xff".decode("ascii", errors)
+    async with await file_path.aopen("w", encoding="ascii", errors=errors) as stream:
+        if errors == "strict":
+            with pytest.raises(UnicodeEncodeError):
+                await stream.write("hé")
+        else:
+            assert await stream.write("hé") == len("hé")
+    if errors != "strict":
+        assert await file_path.aread_bytes() == "hé".encode("ascii", errors)
+
+
+async def test_aopen_binary_and_mode_errors(file_path):
+    import io
+
+    async with await file_path.aopen("wb") as stream:
+        assert await stream.write(b"bytes") == len(b"bytes")
+    async with await file_path.aopen("rb") as stream:
+        assert await stream.read() == b"bytes"
+    async with await file_path.aopen("r") as stream:
+        with pytest.raises(io.UnsupportedOperation):
+            await stream.write("no")
+    async with await file_path.aopen("w") as stream:
+        with pytest.raises(io.UnsupportedOperation):
+            await stream.read()
+    for mode in ("", "rw", "rr", "rbt", "q", "r++"):
+        with pytest.raises(ValueError, match="mode"):
+            await file_path.aopen(mode)
+    for option in ({"encoding": "utf-8"}, {"errors": "strict"}, {"newline": "\n"}):
+        with pytest.raises(ValueError, match="Binary mode"):
+            await file_path.aopen("rb", **option)
+    with pytest.raises(ValueError, match="Unbuffered text"):
+        await file_path.aopen("w", buffering=0)
+    with pytest.raises(FileExistsError):
+        await file_path.aopen("x")
+
+
+@pytest.mark.parametrize("newline", [None, "", "\n", "\r", "\r\n"])
+async def test_awrite_text_newline(file_path, newline, tmp_path):
+    text = "hé\nlast\r\n"
+    expected = tmp_path / "expected.txt"
+    assert await file_path.awrite_text(text, encoding="utf-16", newline=newline) == len(text)
+    expected.write_text(text, encoding="utf-16", newline=newline)
+    assert await file_path.aread_bytes() == expected.read_bytes()
+
+
+@pytest.mark.parametrize("data", [b"bad", None, 1])
+async def test_awrite_text_rejects_non_text_without_truncating(file_path, data):
+    await file_path.awrite_bytes(b"keep")
+    with pytest.raises(TypeError, match="str"):
+        await file_path.awrite_text(data)
+    assert await file_path.aread_bytes() == b"keep"
+
+
+async def test_aunlink_missing_ok_for_each_path(file_path):
+    await file_path.aunlink(missing_ok=True)
+    with pytest.raises(FileNotFoundError):
+        await file_path.aunlink()
+    await file_path.awrite_bytes(b"data")
+    await file_path.aunlink(missing_ok=True)
+    assert not await file_path.aexists()
+
+
+async def test_aopen_keeps_backend_errors_and_options(monkeypatch):
+    fs = StoreFS()
+    path = fs.get_upath("/data")
+    failure = PermissionError("denied")
+
+    async def fail(path, **kwargs):
+        assert kwargs == {"custom": "value"}
+        raise failure
+
+    monkeypatch.setattr(fs, "_cat_file", fail)
+    with pytest.raises(PermissionError) as exc:
+        await path.aopen("r", custom="value")
+    assert exc.value is failure

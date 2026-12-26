@@ -179,10 +179,12 @@ class BaseUPath[TInfoDict = dict[str, Any]](UPath):
         newline: str | None = None,
     ) -> int:
         """Asynchronously write text to file."""
-        fs = await self.afs()
-        encoded_data = data.encode(encoding or "utf-8", errors)
-        await fs._pipe_file(self.path, encoded_data)
-        return len(data)
+        if not isinstance(data, str):
+            raise TypeError(f"data must be str, not {type(data).__name__}")
+        async with await self.aopen(
+            "w", encoding=encoding or "utf-8", errors=errors, newline=newline
+        ) as file:
+            return await file.write(data)
 
     async def aexists(self) -> bool:
         """Asynchronously check if path exists."""
@@ -225,7 +227,11 @@ class BaseUPath[TInfoDict = dict[str, Any]](UPath):
     async def aunlink(self, missing_ok: bool = False) -> None:
         """Asynchronously remove file."""
         fs = await self.afs()
-        await fs._rm(self.path)
+        try:
+            await fs._rm_file(self.path)
+        except FileNotFoundError:
+            if not missing_ok:
+                raise
 
     async def armdir(self) -> None:
         """Asynchronously remove an empty directory."""
@@ -290,30 +296,13 @@ class BaseUPath[TInfoDict = dict[str, Any]](UPath):
         errors: str | None = None,
         newline: str | None = None,
         **kwargs: Any,
-    ):
-        """Asynchronously open file."""
-        fs = await self.afs()
+    ) -> Any:
+        """Asynchronously open file (backend buffering is managed by the filesystem)."""
+        from upathtools.filesystems.base.file_objects import _open_path_file
 
-        try:
-            return await fs.open_async(
-                self.path,
-                mode=mode,
-                buffering=buffering,
-                encoding=encoding,
-                errors=errors,
-                newline=newline,
-                **kwargs,
-            )
-        except NotImplementedError, ValueError:
-            return await asyncio.to_thread(
-                self.open,
-                mode=mode,
-                buffering=buffering,
-                encoding=encoding,
-                errors=errors,
-                newline=newline,
-                **kwargs,
-            )
+        return await _open_path_file(
+            await self.afs(), self.path, mode, buffering, encoding, errors, newline, **kwargs
+        )
 
     def _async_target(self, target: JoinablePathLike) -> BaseUPath[Any] | AsyncUPath:
         from upathtools.async_upath import AsyncUPath

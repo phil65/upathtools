@@ -1,7 +1,7 @@
 """Async UPath implementation using ProxyUPath with fallback to thread pools."""
 
 import asyncio
-from typing import IO, TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, Self
 
 from upath.extensions import ProxyUPath
 
@@ -72,10 +72,12 @@ class AsyncUPath(ProxyUPath):
         newline: str | None = None,
     ) -> int:
         """Asynchronously write text to file."""
-        fs = await self.afs()
-        encoded_data = data.encode(encoding or "utf-8", errors)
-        await fs._pipe_file(self.path, encoded_data)
-        return len(data)
+        if not isinstance(data, str):
+            raise TypeError(f"data must be str, not {type(data).__name__}")
+        async with await self.aopen(
+            "w", encoding=encoding or "utf-8", errors=errors, newline=newline
+        ) as file:
+            return await file.write(data)
 
     async def aexists(self) -> bool:
         """Asynchronously check if path exists."""
@@ -118,9 +120,11 @@ class AsyncUPath(ProxyUPath):
     async def aunlink(self, missing_ok: bool = False) -> None:
         """Asynchronously remove file."""
         fs = await self.afs()
-        if missing_ok and not await fs._exists(self.path):
-            return
-        await fs._rm_file(self.path)
+        try:
+            await fs._rm_file(self.path)
+        except FileNotFoundError:
+            if not missing_ok:
+                raise
 
     async def armdir(self) -> None:
         """Asynchronously remove an empty directory."""
@@ -188,30 +192,13 @@ class AsyncUPath(ProxyUPath):
         errors: str | None = None,
         newline: str | None = None,
         **kwargs: Any,
-    ) -> IO:
-        """Asynchronously open file."""
-        try:
-            fs = await self.afs()
+    ) -> Any:
+        """Asynchronously open file (backend buffering is managed by the filesystem)."""
+        from upathtools.filesystems.base.file_objects import _open_path_file
 
-            return await fs.open_async(
-                self.path,
-                mode=mode,
-                buffering=buffering,
-                encoding=encoding,
-                errors=errors,
-                newline=newline,
-                **kwargs,
-            )
-        except Exception:  # noqa: BLE001
-            return await asyncio.to_thread(
-                self.open,
-                mode=mode,
-                buffering=buffering,
-                encoding=encoding,
-                errors=errors,
-                newline=newline,
-                **kwargs,
-            )
+        return await _open_path_file(
+            await self.afs(), self.path, mode, buffering, encoding, errors, newline, **kwargs
+        )
 
     def _async_target(self, target: JoinablePathLike) -> AsyncUPath:
         if isinstance(target, AsyncUPath):

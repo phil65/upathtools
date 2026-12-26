@@ -304,6 +304,157 @@ class AsyncBufferedFile:
         return f"<AsyncBufferedFile path={self.path!r} mode={self.mode!r} closed={self._closed}>"
 
 
+class _AppendBuffer(io.BytesIO):
+    def write(self, data: Buffer) -> int:
+        self.seek(0, 2)
+        return super().write(data)
+
+
+class _AsyncTextFile:
+    """Text I/O over a loaded async buffer, using Python's text codecs.
+
+    Like AsyncBufferedFile, this buffers the whole file. Backend operations stay
+    asynchronous; decoding, newline translation and text positions use TextIOWrapper.
+    """
+
+    def __init__(
+        self,
+        raw: AsyncBufferedFile,
+        mode: str,
+        encoding: str | None,
+        errors: str | None,
+        newline: str | None,
+    ) -> None:
+        self._raw = raw
+        self.mode = mode
+        if "a" in mode:
+            raw._buffer = _AppendBuffer(raw._buffer.getvalue())
+            raw._buffer.seek(0, 2)
+        self._text = io.TextIOWrapper(raw._buffer, encoding, errors, newline)
+
+    @property
+    def encoding(self) -> str:
+        return self._text.encoding
+
+    @property
+    def errors(self) -> str | None:
+        return self._text.errors
+
+    @property
+    def closed(self) -> bool:
+        return self._text.closed
+
+    def readable(self) -> bool:
+        return self._text.readable() and self._raw.readable()
+
+    def writable(self) -> bool:
+        return self._text.writable() and self._raw.writable()
+
+    def seekable(self) -> bool:
+        return self._text.seekable()
+
+    def tell(self) -> int:
+        return self._text.tell()
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        return self._text.seek(offset, whence)
+
+    def _check_readable(self) -> None:
+        if self.closed:
+            raise ValueError("I/O operation on closed file")
+        if not self.readable():
+            raise io.UnsupportedOperation("File not open for reading")
+
+    async def read(self, size: int = -1) -> str:
+        self._check_readable()
+        return self._text.read(size)
+
+    async def readline(self, size: int = -1) -> str:
+        self._check_readable()
+        return self._text.readline(size)
+
+    async def readlines(self, hint: int = -1) -> list[str]:
+        self._check_readable()
+        return self._text.readlines(hint)
+
+    async def write(self, data: str) -> int:
+        if self.closed:
+            raise ValueError("I/O operation on closed file")
+        if not self.writable():
+            raise io.UnsupportedOperation("File not open for writing")
+        written = self._text.write(data)
+        self._text.flush()
+        self._raw._dirty = True
+        self._raw._writes += 1
+        return written
+
+    async def writelines(self, lines: list[str]) -> None:
+        for line in lines:
+            await self.write(line)
+
+    async def flush(self) -> None:
+        self._text.flush()
+        await self._raw.flush()
+
+    async def close(self) -> None:
+        if not self.closed:
+            try:
+                await self.flush()
+            finally:
+                self._text.close()
+                self._raw._closed = True
+
+    async def __aenter__(self) -> Self:
+        self._text.__enter__()
+        return self
+
+    async def __aexit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+        await self.close()
+
+    def __aiter__(self) -> Self:
+        return self
+
+    async def __anext__(self) -> str:
+        if line := await self.readline():
+            return line
+        raise StopAsyncIteration
+
+
+async def _open_path_file(
+    fs: AsyncFileSystem,
+    path: str,
+    mode: str,
+    buffering: int,
+    encoding: str | None,
+    errors: str | None,
+    newline: str | None,
+    **kwargs: Any,
+) -> Any:
+    """Open a path without passing text-only options to binary async backends."""
+    if (
+        not mode
+        or set(mode) - set("rwaxbt+")
+        or len(set(mode)) != len(mode)
+        or sum(mode.count(flag) for flag in "rwax") != 1
+        or ("b" in mode and "t" in mode)
+    ):
+        raise ValueError(f"Invalid mode: {mode!r}")
+    if "b" in mode:
+        if encoding is not None or errors is not None or newline is not None:
+            raise ValueError("Binary mode does not take encoding, errors or newline")
+        try:
+            return await fs.open_async(path, mode=mode, **kwargs)
+        except NotImplementedError:
+            file = AsyncBufferedFile(fs, path, mode, **kwargs)
+            await file._ensure_loaded()
+            return file
+    if buffering == 0:
+        raise ValueError("Unbuffered text I/O is not supported")
+    raw = AsyncBufferedFile(fs, path, mode.replace("t", "") + "b", **kwargs)
+    await raw._ensure_loaded()
+    return _AsyncTextFile(raw, mode, encoding, errors, newline)
+
+
 class BufferedWriter(io.BufferedIOBase):
     """Buffered writer for filesystems that writes when closed.
 
