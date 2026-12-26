@@ -72,12 +72,12 @@ class AsyncUPath(ProxyUPath):
         newline: str | None = None,
     ) -> int:
         """Asynchronously write text to file."""
-        if not isinstance(data, str):
-            raise TypeError(f"data must be str, not {type(data).__name__}")
-        async with await self.aopen(
-            "w", encoding=encoding or "utf-8", errors=errors, newline=newline
-        ) as file:
-            return await file.write(data)
+        from upathtools.filesystems.base.file_objects import _encode_path_text
+
+        encoded = _encode_path_text(data, encoding, errors, newline)
+        fs = await self.afs()
+        await fs._pipe_file(self.path, encoded)
+        return len(data)
 
     async def aexists(self) -> bool:
         """Asynchronously check if path exists."""

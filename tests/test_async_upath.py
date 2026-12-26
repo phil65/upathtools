@@ -300,8 +300,41 @@ async def test_awrite_text_newline(file_path, newline, tmp_path):
     text = "hé\nlast\r\n"
     expected = tmp_path / "expected.txt"
     assert await file_path.awrite_text(text, encoding="utf-16", newline=newline) == len(text)
-    expected.write_text(text, encoding="utf-16", newline=newline)
+    expected.write_text(text, encoding="utf-16", newline="" if newline is None else newline)
     assert await file_path.aread_bytes() == expected.read_bytes()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize(
+    ("text", "encoding"), [("hé", "ascii"), ("bad\ud800", "utf-8"), ("bad\ud800", "utf-16")]
+)
+async def test_awrite_text_failed_encode_preserves_destination(file_path, existing, text, encoding):
+    if existing:
+        await file_path.awrite_bytes(b"keep")
+    with pytest.raises(UnicodeEncodeError):
+        await file_path.awrite_text(text, encoding=encoding)
+    if existing:
+        assert await file_path.aread_bytes() == b"keep"
+    else:
+        assert not await file_path.aexists()
+
+
+@pytest.mark.parametrize("newline", [None, "", "\n"])
+async def test_awrite_text_preserves_line_endings_by_default(file_path, newline):
+    text = "first\nsecond\r\nlast\rend"
+    assert await file_path.awrite_text(text, newline=newline) == len(text)
+    assert await file_path.aread_bytes() == text.encode("utf-8")
+    assert await file_path.aread_text() == text
+
+
+@pytest.mark.parametrize("errors", ["replace", "ignore"])
+async def test_awrite_text_encoding_error_handlers(file_path, errors):
+    await file_path.awrite_bytes(b"old")
+    text = "hé\nlast\r\n"
+    assert await file_path.awrite_text(
+        text, encoding="ascii", errors=errors, newline="\r\n"
+    ) == len(text)
+    assert await file_path.aread_bytes() == text.replace("\n", "\r\n").encode("ascii", errors)
 
 
 @pytest.mark.parametrize("data", [b"bad", None, 1])

@@ -420,6 +420,24 @@ class _AsyncTextFile:
         raise StopAsyncIteration
 
 
+def _encode_path_text(data: str, encoding: str | None, errors: str, newline: str | None) -> bytes:
+    """Encode text before touching the destination, without platform newline conversion."""
+    if not isinstance(data, str):
+        raise TypeError(f"data must be str, not {type(data).__name__}")
+    with (
+        io.BytesIO() as buffer,
+        io.TextIOWrapper(
+            buffer,
+            encoding=encoding or "utf-8",
+            errors=errors,
+            newline="" if newline is None else newline,
+        ) as text,
+    ):
+        text.write(data)
+        text.flush()
+        return buffer.getvalue()
+
+
 async def _open_path_file(
     fs: AsyncFileSystem,
     path: str,
