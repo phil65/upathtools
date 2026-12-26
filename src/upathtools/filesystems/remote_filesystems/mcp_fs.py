@@ -273,6 +273,19 @@ class MCPFileSystem(BaseAsyncFileSystem[MCPPath, McpInfo]):
         if not self._cache_valid:
             await self._refresh_resources()
 
+        path = self._strip_protocol(path).lstrip("/")
+        if not path:
+            return McpInfo(
+                name="/",
+                type="directory",
+                size=0,
+                uri=None,
+                mime_type=None,
+                description=None,
+                title=None,
+            )
+
+        path = f"/{path}"
         if path in self._resource_cache:
             resource = self._resource_cache[path]
             return McpInfo(
