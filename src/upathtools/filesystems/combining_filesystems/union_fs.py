@@ -1,6 +1,7 @@
 """Filesystem implementation that combines multiple filesystems under named folders."""
 
 from collections.abc import Mapping
+from glob import has_magic
 import logging
 import re
 from typing import TYPE_CHECKING, Any, Literal, overload
@@ -12,6 +13,7 @@ from upathtools.async_helpers import sync_wrapper
 from upathtools.async_ops import _for_running_loop, is_loop_bound, to_async_fs
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
 from upathtools.filesystems.base.protocols import SupportsRmdir
+from upathtools.filesystems.base.rooted import RootedFileSystem
 
 
 if TYPE_CHECKING:
@@ -407,22 +409,41 @@ class UnionFileSystem(BaseAsyncFileSystem[UnionPath, UnionInfo]):
             fs, inner_path = self._get_fs_and_path(p)
             await fs._rm(inner_path, recursive=recursive, **kwargs)
 
+    async def _copy(self, path1: Any, path2: Any, recursive: bool = False, **kwargs: Any) -> None:
+        if recursive and isinstance(path1, str) and not has_magic(path1):
+            kwargs["_check_directory_symlink"] = True
+        await super()._copy(path1, path2, recursive=recursive, **kwargs)
+
     async def _mv(self, path1: str, path2: str, recursive: bool = False, **kwargs: Any) -> None:
         """Move a file or directory safely, guarding against self-moves and aliased mounts."""
         from upathtools.filesystems.base.wrapper import _checked_copy_and_remove, _move_paths
 
         if isinstance(path1, str):
+            if recursive and not has_magic(path1):
+                kwargs["_check_directory_symlink"] = True
             await _checked_copy_and_remove(self, path1, path2, recursive=recursive, **kwargs)
         else:
             await _move_paths(self, path1, path2, recursive=recursive, **kwargs)
 
     mv = sync_wrapper(_mv)
 
-    async def _cp_file(self, path1: str, path2: str, **kwargs: Any) -> None:
+    async def _cp_file(
+        self, path1: str, path2: str, *, _check_directory_symlink: bool = False, **kwargs: Any
+    ) -> None:
         """Copy a file, possibly between filesystems."""
         logger.debug("Copying %s to %s", path1, path2)
         fs1, inner_path1 = self._get_fs_and_path(path1)
         fs2, inner_path2 = self._get_fs_and_path(path2)
+
+        if (
+            _check_directory_symlink
+            and isinstance(fs1, RootedFileSystem)
+            and isinstance(fs1.fs, LocalFileSystem)
+        ):
+            info = await fs1._info(inner_path1)
+            if info.get("islink") and info.get("type") == "directory":
+                msg = f"Cannot copy directory symlink: {path1}"
+                raise OSError(msg)
 
         if fs1 is fs2:
             await fs1._cp_file(inner_path1, inner_path2, **kwargs)

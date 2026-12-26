@@ -185,6 +185,46 @@ async def test_moving_a_pattern_leaves_the_files_behind_links(folder, tmp_path) 
     assert not list((tmp_path / "a").iterdir())
 
 
+@pytest.mark.parametrize("operation", ["_copy", "_mv"])
+async def test_directory_symlink_is_not_replaced_by_an_empty_directory(
+    tmp_path: Path, operation: str
+) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "keep.txt").write_text("keep")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "link").symlink_to(shared, target_is_directory=True)
+    union = UnionFileSystem({"m": tmp_path.as_posix()}, asynchronous=True)
+
+    with pytest.raises(OSError, match="directory symlink"):
+        await getattr(union, operation)("m/project", f"m/{operation[1:]}", recursive=True)
+
+    assert (project / "link").is_symlink()
+    assert (project / "link/keep.txt").read_text() == "keep"
+    assert not (tmp_path / operation[1:] / "link").exists()
+
+
+@pytest.mark.parametrize("operation", ["copy", "mv"])
+def test_sync_directory_symlink_is_not_replaced_by_an_empty_directory(
+    tmp_path: Path, operation: str
+) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "keep.txt").write_text("keep")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "link").symlink_to(shared, target_is_directory=True)
+    union = UnionFileSystem({"m": tmp_path.as_posix()})
+
+    with pytest.raises(OSError, match="directory symlink"):
+        getattr(union, operation)("m/project", f"m/{operation}", recursive=True)
+
+    assert (project / "link").is_symlink()
+    assert (project / "link/keep.txt").read_text() == "keep"
+    assert not (tmp_path / operation / "link").exists()
+
+
 async def test_top_level_directory_goes_into_an_existing_one(folder, tmp_path) -> None:
     fs = WrapperFileSystem(folder.filesystems["d"], asynchronous=True)
     await fs._mv("a", "b", recursive=True)
