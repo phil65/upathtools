@@ -120,7 +120,13 @@ class TarFileSystem(AbstractArchiveFileSystem):
     def _open(self, path, mode="rb", **kwargs):
         if mode != "rb":
             raise ValueError("Read-only filesystem implementation")
-        details, _offset = self.index[path]
+        path = self._strip_protocol(path).strip("/")
+        try:
+            details, _offset = self.index[path]
+        except KeyError:
+            if self._get_dirs().get(path, {}).get("type") == "directory":
+                raise IsADirectoryError(path) from None
+            raise FileNotFoundError(path) from None
         if details["type"] != "file":
-            raise ValueError("Can only handle regular files")
+            raise IsADirectoryError(path)
         return self.tar.extractfile(path)
