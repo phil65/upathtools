@@ -1,5 +1,6 @@
 """Tests for AsyncUPath."""
 
+import sys
 from typing import Any
 
 import fsspec
@@ -406,6 +407,7 @@ async def test_aopen_exclusive_creation_has_one_winner(disk_path, tmp_path, mode
     assert (tmp_path / "data.txt").read_bytes() == b"first"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="there `open` itself follows the link")
 async def test_aopen_exclusive_creation_does_not_follow_a_broken_link(disk_path, tmp_path):
     try:
         (tmp_path / "data.txt").symlink_to(tmp_path / "target.txt")

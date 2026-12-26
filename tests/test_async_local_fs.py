@@ -215,3 +215,17 @@ def test_path_objects_are_accepted(tmp_path: Path) -> None:
     path = fs.get_upath((tmp_path / "f").as_posix())
     assert fs.cat_file(path) == b"x"
     assert fs.exists(AsyncUPath(path))
+
+
+async def test_open_async_appends_after_other_writers(tmp_path: Path) -> None:
+    path = tmp_path / "log.txt"
+    path.write_bytes("é\r\n".encode())
+    fs = AsyncLocalFileSystem()
+    async with (
+        await fs.open_async(str(path), "ab") as first,
+        await fs.open_async(str(path), "a") as second,
+    ):
+        for file, line in [(first, b"1\n"), (second, "ü\n"), (first, b"3\n")]:
+            await file.write(line)
+            await file.flush()
+    assert path.read_bytes() == "é\r\n1\nü\n3\n".encode()

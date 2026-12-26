@@ -1,5 +1,6 @@
 """Async local filesystem with ripgrep-rs optimizations."""
 
+import asyncio
 from asyncio import get_running_loop
 import base64
 from functools import partial
@@ -14,7 +15,7 @@ from fsspec.utils import stringify_path
 
 from upathtools.async_helpers import wrap, wrap_method
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, GrepMatch
-from upathtools.filesystems.base.file_objects import FileInfo
+from upathtools.filesystems.base.file_objects import FileInfo, _AsyncThreadFile
 
 
 if TYPE_CHECKING:
@@ -231,6 +232,13 @@ class AsyncLocalFileSystem(BaseAsyncFileSystem[LocalPath, LocalFileInfo], LocalF
         path = self._strip_protocol(path)
         if self.auto_mkdir and "w" in mode:
             await self._makedirs(self._parent(path), exist_ok=True)
+        if "a" in mode:
+            # aiofile writes at a position of its own, which only Linux ignores in append
+            # mode: elsewhere it overwrites what others have appended meanwhile
+            encoding = None if "b" in mode else kwargs.get("encoding", "utf-8")
+            newline = None if "b" in mode else ""  # as aiofile: line ends stay as they are
+            file = await asyncio.to_thread(open, path, mode, encoding=encoding, newline=newline)
+            return _AsyncThreadFile(file, mode)
         return await aiofile.async_open(path, mode, **kwargs)
 
     # -------------------------------------------------------------------------
@@ -535,7 +543,6 @@ register_flavour = register_async_local_fs
 
 
 if __name__ == "__main__":
-    import asyncio
 
     async def main():
         fs = AsyncLocalFileSystem()
