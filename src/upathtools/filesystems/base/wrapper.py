@@ -135,6 +135,29 @@ def _resolve_identity(fs: AbstractFileSystem, path: str) -> tuple[str, Any, str]
     return ("fs", id(storage), _normalize(stripped))
 
 
+def _local_file(fs: AbstractFileSystem, path: str) -> tuple[LocalFileSystem, str] | None:
+    """The local filesystem and file `path` stands for, None if it is not one on disk."""
+    from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
+    from fsspec.implementations.dirfs import DirFileSystem
+
+    cur_fs: Any = fs
+    while not isinstance(cur_fs, LocalFileSystem):
+        if isinstance(cur_fs, WrapperFileSystem):
+            cur_fs._ensure_initialized()
+            mount_type, mount, path = cur_fs._resolve_mount(path)
+            if mount_type == "content":
+                return None
+            cur_fs = mount.fs if isinstance(mount, FilesystemMount) else cur_fs.fs
+        elif isinstance(cur_fs, AsyncFileSystemWrapper):
+            cur_fs = cur_fs.sync_fs
+        elif isinstance(cur_fs, DirFileSystem):
+            cur_fs, path = cur_fs.fs, cur_fs._join(path)
+        else:
+            return None
+    # Files of an fsspec transaction are only moved to their place at its end
+    return None if cur_fs._intrans else (cur_fs, cur_fs._strip_protocol(path))
+
+
 def _is_move_to_itself(
     fs: AsyncFileSystem, paths: list[str], targets: list[str], *, recursive: bool
 ) -> bool:

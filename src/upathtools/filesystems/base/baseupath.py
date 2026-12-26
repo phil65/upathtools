@@ -27,6 +27,21 @@ if TYPE_CHECKING:
 _LOCAL_PROTOCOLS = ("", "file", "local", "asynclocal")
 
 
+def encode_text(data: str, encoding: str | None, errors: str | None, newline: str | None) -> bytes:
+    r"""The bytes `awrite_text` writes: `\n` is only translated to a `newline` that is given.
+
+    Not to the one of this platform, as `open()` does: the file may be on another
+    machine, and `aread_text` doesn't translate it back.
+    """
+    if not isinstance(data, str):
+        raise TypeError(f"data must be str, not {type(data).__name__}")
+    if newline not in (None, "", "\n", "\r", "\r\n"):
+        raise ValueError(f"illegal newline value: {newline!r}")
+    if newline:
+        data = data.replace("\n", newline)
+    return data.encode(encoding or "utf-8", errors or "strict")
+
+
 async def ensure_different_files(
     source: BaseUPath[Any] | AsyncUPath, target: BaseUPath[Any] | AsyncUPath
 ) -> None:
@@ -179,8 +194,8 @@ class BaseUPath[TInfoDict = dict[str, Any]](UPath):
         newline: str | None = None,
     ) -> int:
         """Asynchronously write text to file."""
+        encoded_data = encode_text(data, encoding, errors, newline)
         fs = await self.afs()
-        encoded_data = data.encode(encoding or "utf-8", errors)
         await fs._pipe_file(self.path, encoded_data)
         return len(data)
 
@@ -225,7 +240,11 @@ class BaseUPath[TInfoDict = dict[str, Any]](UPath):
     async def aunlink(self, missing_ok: bool = False) -> None:
         """Asynchronously remove file."""
         fs = await self.afs()
-        await fs._rm(self.path)
+        try:
+            await fs._rm_file(self.path)
+        except FileNotFoundError:
+            if not missing_ok:
+                raise
 
     async def armdir(self) -> None:
         """Asynchronously remove an empty directory."""
@@ -290,30 +309,13 @@ class BaseUPath[TInfoDict = dict[str, Any]](UPath):
         errors: str | None = None,
         newline: str | None = None,
         **kwargs: Any,
-    ):
-        """Asynchronously open file."""
-        fs = await self.afs()
+    ) -> Any:
+        """Asynchronously open file (backend buffering is managed by the filesystem)."""
+        from upathtools.filesystems.base.file_objects import _open_path_file
 
-        try:
-            return await fs.open_async(
-                self.path,
-                mode=mode,
-                buffering=buffering,
-                encoding=encoding,
-                errors=errors,
-                newline=newline,
-                **kwargs,
-            )
-        except NotImplementedError, ValueError:
-            return await asyncio.to_thread(
-                self.open,
-                mode=mode,
-                buffering=buffering,
-                encoding=encoding,
-                errors=errors,
-                newline=newline,
-                **kwargs,
-            )
+        return await _open_path_file(
+            self, await self.afs(), mode, buffering, encoding, errors, newline, **kwargs
+        )
 
     def _async_target(self, target: JoinablePathLike) -> BaseUPath[Any] | AsyncUPath:
         from upathtools.async_upath import AsyncUPath

@@ -1,15 +1,17 @@
 """Tests for AsyncUPath."""
 
+import sys
 from typing import Any
 
 import fsspec
+from fsspec.implementations.local import LocalFileSystem
 import pytest
 from upath import UPath
 from upath.registry import register_implementation
 
 from upathtools import AsyncUPath
 from upathtools.filesystems import AsyncLocalFileSystem, IsolatedMemoryFileSystem
-from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath
+from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, WrapperFileSystem
 from upathtools.filesystems.base.baseupath import resolve_target
 
 
@@ -192,3 +194,264 @@ async def test_aread_text_over_http(http_url):
     path = AsyncUPath(f"{http_url}/data.json")
     assert await path.aread_text() == '{"a": 1}'
     assert await path.aexists()
+
+
+@pytest.fixture(params=["local-base", "local-proxy", "memory-base", "memory-proxy"])
+def file_path(request, tmp_path):
+    if request.param == "local-base":
+        return _local_path(tmp_path / "data.txt")
+    if request.param == "local-proxy":
+        return AsyncUPath(tmp_path / "data.txt")
+    fs = IsolatedMemoryFileSystem()
+    return _memory_paths(fs, "/data.txt")[request.param == "memory-base"]
+
+
+@pytest.mark.parametrize("newline", [None, "", "\n", "\r", "\r\n"])
+async def test_aopen_text_reading(file_path, newline):
+    import io
+
+    content = "hé\r\nline\rlast\n".encode("utf-16")
+    await file_path.awrite_bytes(content)
+    expected = io.TextIOWrapper(io.BytesIO(content), encoding="utf-16", newline=newline)
+    async with await file_path.aopen(encoding="utf-16", newline=newline) as stream:
+        assert await stream.read(2) == expected.read(2)
+        position = stream.tell()
+        assert await stream.readline() == expected.readline()
+        stream.seek(position)
+        expected.seek(position)
+        assert await stream.readlines() == expected.readlines()
+        assert stream.encoding == expected.encoding
+    assert stream.closed
+    await stream.close()
+    with pytest.raises(ValueError, match="closed"):
+        await stream.read()
+    for check in (stream.readable, stream.writable):
+        with pytest.raises(ValueError, match="closed"):
+            check()
+    with pytest.raises(ValueError, match="closed"):
+        await stream.__aenter__()
+
+
+@pytest.mark.parametrize("mode", ["w", "a", "x", "r+"])
+async def test_aopen_text_writing(file_path, mode, tmp_path):
+    oracle = tmp_path / "oracle.txt"
+    if mode != "x":
+        content = "oldé\n".encode("utf-16")
+        await file_path.awrite_bytes(content)
+        oracle.write_bytes(content)
+    async with await file_path.aopen(mode, encoding="utf-16", newline="\r\n") as stream:
+        with oracle.open(mode, encoding="utf-16", newline="\r\n") as expected:
+            assert await stream.write("hé\n") == expected.write("hé\n")
+            if mode == "a":
+                stream.seek(0)
+                expected.seek(0)
+            await stream.writelines(["last\n", "end"])
+            expected.writelines(["last\n", "end"])
+            await stream.flush()
+            expected.flush()
+            assert await file_path.aread_bytes() == oracle.read_bytes()
+    assert await file_path.aread_bytes() == oracle.read_bytes()
+
+
+@pytest.mark.parametrize("errors", ["strict", "replace", "ignore"])
+async def test_aopen_encoding_errors(file_path, errors):
+    await file_path.awrite_bytes(b"h\xff")
+    async with await file_path.aopen(encoding="ascii", errors=errors) as stream:
+        if errors == "strict":
+            with pytest.raises(UnicodeDecodeError):
+                await stream.read()
+        else:
+            assert await stream.read() == b"h\xff".decode("ascii", errors)
+    async with await file_path.aopen("w", encoding="ascii", errors=errors) as stream:
+        if errors == "strict":
+            with pytest.raises(UnicodeEncodeError):
+                await stream.write("hé")
+        else:
+            assert await stream.write("hé") == len("hé")
+    if errors != "strict":
+        assert await file_path.aread_bytes() == "hé".encode("ascii", errors)
+
+
+async def test_aopen_binary_and_mode_errors(file_path):
+    import io
+
+    async with await file_path.aopen("wb") as stream:
+        assert await stream.write(b"bytes") == len(b"bytes")
+    async with await file_path.aopen("rb") as stream:
+        assert await stream.read() == b"bytes"
+    async with await file_path.aopen("r") as stream:
+        with pytest.raises(io.UnsupportedOperation):
+            await stream.write("no")
+    async with await file_path.aopen("w") as stream:
+        with pytest.raises(io.UnsupportedOperation):
+            await stream.read()
+    for mode in ("", "rw", "rr", "rbt", "q", "r++"):
+        with pytest.raises(ValueError, match="mode"):
+            await file_path.aopen(mode)
+    for option in ({"encoding": "utf-8"}, {"errors": "strict"}, {"newline": "\n"}):
+        with pytest.raises(ValueError, match="Binary mode"):
+            await file_path.aopen("rb", **option)
+    with pytest.raises(ValueError, match="Unbuffered text"):
+        await file_path.aopen("w", buffering=0)
+    with pytest.raises(FileExistsError):
+        await file_path.aopen("x")
+
+
+@pytest.mark.parametrize("newline", [None, "", "\n", "\r", "\r\n"])
+async def test_awrite_text_newline(file_path, newline, tmp_path):
+    text = "hé\nlast\r\n"
+    expected = tmp_path / "expected.txt"
+    assert await file_path.awrite_text(text, encoding="utf-16", newline=newline) == len(text)
+    # without a newline nothing is translated, also not on Windows
+    expected.write_text(text, encoding="utf-16", newline=newline or "")
+    assert await file_path.aread_bytes() == expected.read_bytes()
+
+
+async def test_awrite_text_is_read_back_unchanged_on_windows(file_path, monkeypatch):
+    import _pyio
+    import io
+
+    monkeypatch.setattr(io, "TextIOWrapper", _pyio.TextIOWrapper)  # uses os.linesep
+    monkeypatch.setattr("os.linesep", "\r\n")
+    await file_path.awrite_text("a\nb\n")
+    assert await file_path.aread_bytes() == b"a\nb\n"
+    assert await file_path.aread_text() == "a\nb\n"
+
+
+async def test_awrite_text_rejects_an_unknown_newline(file_path):
+    await file_path.awrite_bytes(b"keep")
+    with pytest.raises(ValueError, match="newline"):
+        await file_path.awrite_text("a", newline="\t")
+    assert await file_path.aread_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("data", [b"bad", None, 1])
+async def test_awrite_text_rejects_non_text_without_truncating(file_path, data):
+    await file_path.awrite_bytes(b"keep")
+    with pytest.raises(TypeError, match="str"):
+        await file_path.awrite_text(data)
+    assert await file_path.aread_bytes() == b"keep"
+
+
+@pytest.mark.parametrize(("text", "encoding"), [("café", "ascii"), ("caf\udce9", None)])
+async def test_awrite_text_that_cannot_be_encoded_keeps_the_file(file_path, text, encoding):
+    await file_path.awrite_bytes(b"keep")
+    with pytest.raises(UnicodeEncodeError):
+        await file_path.awrite_text(text, encoding=encoding)
+    assert await file_path.aread_bytes() == b"keep"
+
+
+async def test_aunlink_missing_ok_for_each_path(file_path):
+    await file_path.aunlink(missing_ok=True)
+    with pytest.raises(FileNotFoundError):
+        await file_path.aunlink()
+    await file_path.awrite_bytes(b"data")
+    await file_path.aunlink(missing_ok=True)
+    assert not await file_path.aexists()
+
+
+async def test_aopen_keeps_backend_errors_and_options(monkeypatch):
+    fs = StoreFS()
+    path = fs.get_upath("/data")
+    failure = PermissionError("denied")
+
+    async def fail(path, **kwargs):
+        assert kwargs == {"custom": "value"}
+        raise failure
+
+    monkeypatch.setattr(fs, "_cat_file", fail)
+    with pytest.raises(PermissionError) as exc:
+        await path.aopen("r", custom="value")
+    assert exc.value is failure
+
+
+@pytest.fixture(params=["proxy", "base", "bound", "mounted"])
+def disk_path(request, tmp_path):
+    """A path to `data.txt` on disk, through the filesystems that lead there."""
+    file = tmp_path / "data.txt"
+    match request.param:
+        case "proxy":
+            return AsyncUPath(file)
+        case "base":
+            return _local_path(file)
+        case "bound":  # to a sync filesystem
+            path = UPath(file)
+            assert path.fs
+            return AsyncUPath._from_upath(path)
+        case _:
+            fs = WrapperFileSystem(IsolatedMemoryFileSystem())
+            fs.mount("/disk", fs=LocalFileSystem(), root=tmp_path.as_posix())
+            return fs.get_upath("/disk/data.txt", as_async=True)
+
+
+@pytest.mark.parametrize("mode", ["a", "ab"])
+async def test_aopen_append_keeps_the_lines_of_other_writers(disk_path, tmp_path, mode):
+    def line(text):
+        return text.encode() if "b" in mode else text
+
+    async with await disk_path.aopen(mode) as first, await disk_path.aopen(mode) as second:
+        await first.write(line("1"))
+        await first.flush()
+        await second.write(line("2"))
+        await second.flush()
+        await first.write(line("3"))
+    assert (tmp_path / "data.txt").read_bytes() == b"123"
+
+
+@pytest.mark.parametrize("mode", ["x", "xb"])
+async def test_aopen_exclusive_creation_has_one_winner(disk_path, tmp_path, mode):
+    async with await disk_path.aopen(mode) as file:
+        with pytest.raises(FileExistsError):
+            await disk_path.aopen(mode)
+        await file.write(b"first" if "b" in mode else "first")
+    assert (tmp_path / "data.txt").read_bytes() == b"first"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="there `open` itself follows the link")
+async def test_aopen_exclusive_creation_does_not_follow_a_broken_link(disk_path, tmp_path):
+    try:
+        (tmp_path / "data.txt").symlink_to(tmp_path / "target.txt")
+    except OSError:  # Windows without the privilege to create symlinks
+        pytest.skip("cannot create symlinks")
+    with pytest.raises(FileExistsError):
+        await disk_path.aopen("x")
+    assert not (tmp_path / "target.txt").exists()
+
+
+async def test_aopen_for_writing_fails_at_once_without_a_folder(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        await AsyncUPath(tmp_path / "missing" / "a.txt").aopen("w")
+    path = AsyncLocalFileSystem(auto_mkdir=True).get_upath(str(tmp_path / "made" / "a.txt"))
+    async with await path.aopen("w") as file:
+        await file.write("a")
+    assert (tmp_path / "made" / "a.txt").read_text() == "a"
+
+
+async def test_aopen_does_not_leave_the_root(tmp_path):
+    (tmp_path / "root").mkdir()
+    fs = WrapperFileSystem(IsolatedMemoryFileSystem())
+    fs.mount("/disk", fs=LocalFileSystem(), root=(tmp_path / "root").as_posix())
+    path = fs.get_upath("/disk/../secret.txt", as_async=True)
+    with pytest.raises(ValueError, match="escapes"):
+        await path.aopen("w")
+    assert not (tmp_path / "secret.txt").exists()
+
+
+@pytest.mark.parametrize("compression", ["gzip", "infer"])
+@pytest.mark.parametrize("on_disk", [True, False])
+async def test_aopen_compression(tmp_path, on_disk, compression):
+    import gzip
+
+    memory = IsolatedMemoryFileSystem().get_upath("/a.gz", as_async=True)
+    path = AsyncUPath(tmp_path / "a.gz") if on_disk else memory
+    async with await path.aopen("w", compression=compression, encoding="utf-8") as file:
+        await file.write("hé\n")
+        await file.writelines(["2\n", "3"])
+    assert gzip.decompress(await path.aread_bytes()).decode().splitlines() == ["hé", "2", "3"]
+    async with await path.aopen("r", compression=compression, encoding="utf-8") as file:
+        assert [line async for line in file] == ["hé\n", "2\n", "3"]
+    async with await path.aopen("wb", compression=compression) as file:
+        await file.write(b"bytes")
+    assert gzip.decompress(await path.aread_bytes()) == b"bytes"
+    async with await path.aopen("rb", compression=compression) as file:
+        assert await file.read() == b"bytes"
