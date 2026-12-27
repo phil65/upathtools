@@ -191,6 +191,7 @@ class MarkdownFileSystem(BaseAsyncFileFileSystem[MarkdownPath, MarkdownInfo]):
         Returns:
             Configured filesystem instance with pre-loaded content.
         """
+        kwargs["skip_instance_cache"] = True
         fs = cls(fo="<content>", **kwargs)
         fs._content = content.decode("utf-8")
         fs._parse_content()

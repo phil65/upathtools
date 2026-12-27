@@ -244,3 +244,43 @@ async def test_get_directories_above_mounts(mounts, tmp_path) -> None:
     out = tmp_path / "out"
     await mounts._get("/virtual", str(out), recursive=True)
     assert (out / "deep/readme.txt").read_bytes() == b"hi"
+
+
+async def test_mount_over_existing_file_shadows_listing(tmp_path) -> None:
+    from upathtools import upath_to_fs
+
+    # Content mount over an existing file
+    mem = IsolatedMemoryFileSystem()
+    mem.pipe_file("/f", b"0123456789")
+    w = WrapperFileSystem(mem, asynchronous=True, skip_instance_cache=True)
+    w.mount("/f", content=b"new")
+    assert [(e["name"], e["type"], e["size"]) for e in await w._ls("/")] == [("/f", "file", 3)]
+    assert await w._ls("/", detail=False) == ["/f"]
+    assert await w._du("/") == len(b"new")
+    assert await w._find("/") == ["/f"]
+
+    # Filesystem mount over an existing file
+    other = IsolatedMemoryFileSystem()
+    other.pipe_file("/x", b"1")
+    w2 = WrapperFileSystem(mem, asynchronous=True, skip_instance_cache=True)
+    w2.mount("/f", fs=other)
+    assert [(e["name"], e["type"], e["size"]) for e in await w2._ls("/")] == [
+        ("/f", "directory", 0)
+    ]
+    assert await w2._ls("/", detail=False) == ["/f"]
+    assert await w2._find("/") == ["/f/x"]
+    assert await w2._du("/") == 1
+
+    # Rooted base: normalized comparison prevents duplicate 'f' and '/f'
+    (tmp_path / "f").write_text("0123456789")
+    (tmp_path / "dir").mkdir()
+    (tmp_path / "dir" / "real.txt").write_text("r")
+    w3 = WrapperFileSystem(upath_to_fs(tmp_path), asynchronous=True, skip_instance_cache=True)
+    w3.mount("/f", content=b"new")
+    w3.mount("/dir/virtual.txt", content=b"v")
+    listed = {e["name"]: (e["type"], e["size"]) for e in await w3._ls("")}
+    assert set(listed) == {"/f", "dir"}
+    assert listed["/f"] == ("file", len(b"new"))
+    assert listed["dir"][0] == "directory"
+    assert sorted(await w3._ls("", detail=False)) == ["/f", "dir"]
+    assert sorted(await w3._find("")) == ["/dir/virtual.txt", "/f", "dir/real.txt"]

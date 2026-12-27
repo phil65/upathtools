@@ -126,3 +126,71 @@ def test_find_depth_and_dirs(tree: Path) -> None:
     entries = parse_find_output(run(build_find_script(str(tree), maxdepth=1, withdirs=True)))
     by_name = {Path(e.path).name: e.type for e in entries}
     assert by_name == {"src": "directory", ".hidden": "directory", "bin.dat": "file"}
+
+
+@pytest.mark.parametrize("without_rg", TOOLS)
+def test_grep_inside_hidden_ancestor_and_single_file(
+    tmp_path: Path, tool_dir: Path, without_rg: bool
+) -> None:
+    proj = tmp_path / ".hid" / "proj"
+    (proj / "sub").mkdir(parents=True)
+    (proj / ".hsub").mkdir()
+    (proj / ".a").mkdir()
+    (proj / "a.py").write_text("x = 1  # TODO visible\n")
+    (proj / "sub" / "b.py").write_text("y = 2  # TODO sub\n")
+    (proj / ".env").write_text("TODO dotfile\n")
+    (proj / ".hsub" / "c.py").write_text("TODO hsub\n")
+    (proj / ".a" / "d.py").write_text("TODO single char hidden dir\n")
+
+    # Directory inside a hidden ancestor: visible children match, hidden children stay excluded
+    matches = parse_grep_output(
+        run(build_grep_script(str(proj), "TODO"), without_rg=without_rg, tool_dir=tool_dir)
+    )
+    assert {m.path for m in matches} == {str(proj / "a.py"), str(proj / "sub" / "b.py")}
+
+    # With hidden=True, hidden files and subdirectories are included too
+    matches_all = parse_grep_output(
+        run(
+            build_grep_script(str(proj), "TODO", hidden=True),
+            without_rg=without_rg,
+            tool_dir=tool_dir,
+        )
+    )
+    assert {m.path for m in matches_all} == {
+        str(proj / "a.py"),
+        str(proj / "sub" / "b.py"),
+        str(proj / ".env"),
+        str(proj / ".hsub" / "c.py"),
+        str(proj / ".a" / "d.py"),
+    }
+
+    # The hidden directory itself as the searched root
+    hid_matches = parse_grep_output(
+        run(
+            build_grep_script(str(tmp_path / ".hid"), "TODO"),
+            without_rg=without_rg,
+            tool_dir=tool_dir,
+        )
+    )
+    assert {m.path for m in hid_matches} == {str(proj / "a.py"), str(proj / "sub" / "b.py")}
+
+    # Single file inside a hidden ancestor (and an explicit hidden file)
+    file_matches = parse_grep_output(
+        run(
+            build_grep_script(str(proj / "a.py"), "TODO"),
+            without_rg=without_rg,
+            tool_dir=tool_dir,
+        )
+    )
+    assert len(file_matches) == 1
+    assert file_matches[0].path == str(proj / "a.py")
+
+    hidden_file_matches = parse_grep_output(
+        run(
+            build_grep_script(str(proj / ".env"), "TODO"),
+            without_rg=without_rg,
+            tool_dir=tool_dir,
+        )
+    )
+    assert len(hidden_file_matches) == 1
+    assert hidden_file_matches[0].path == str(proj / ".env")

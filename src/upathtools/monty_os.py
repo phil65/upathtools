@@ -21,7 +21,11 @@ Example::
     assert result == "world"
 """
 
+import errno
+import inspect
+import os
 from pathlib import PurePosixPath
+import posixpath
 from typing import TYPE_CHECKING, Any
 
 from upathtools.async_helpers import sync
@@ -34,6 +38,16 @@ if TYPE_CHECKING:
     from fsspec.asyn import AsyncFileSystem
 
     from upathtools.filesystems.base import BaseAsyncFileSystem
+
+
+def _is_dir_fs(fs: AbstractFileSystem | None) -> bool:
+    """Whether `fs` is a DirFileSystem, or passes its paths on to one (wrapper, cache, overlay)."""
+    from fsspec.implementations.dirfs import DirFileSystem
+
+    if fs is None or isinstance(fs, DirFileSystem):
+        return fs is not None
+    inner = getattr(fs, "sync_fs", None) or getattr(fs, "fs", None)
+    return any(map(_is_dir_fs, [inner, *getattr(fs, "layers", ())]))
 
 
 class FsspecOS:
@@ -63,17 +77,21 @@ class FsspecOS:
         self._fs: AsyncFileSystem = to_async_fs(fs, asynchronous=False)
         self._environ = environ or {}
         self._root_dir = PurePosixPath(root_dir)
+        self._is_rooted = _is_dir_fs(self._fs)
 
-    def _sync[T](self, func: Callable[..., Coroutine[Any, Any, T]], *args: Any) -> T:
+    def _sync[T](self, func: Callable[..., Coroutine[Any, Any, T]], *args: Any, **kwargs: Any) -> T:
         """Run an async method synchronously using the filesystem's event loop."""
         import fsspec.asyn
 
         loop = self._fs.loop or fsspec.asyn.get_loop()
-        return sync(loop, func, *args)
+        return sync(loop, func, *args, **kwargs)
 
     def _to_str(self, path: PurePosixPath) -> str:
-        """Convert a PurePosixPath to a string path for fsspec."""
-        return str(path)
+        """Convert a PurePosixPath to a string path for fsspec, resolving relative paths."""
+        absolute = self.path_absolute(path)
+        # A DirFileSystem puts its root and a "/" before the path: with another one, the path
+        # names a different file wherever "//" isn't the same as "/" (memory, object stores)
+        return absolute.lstrip("/") if self._is_rooted else absolute
 
     # --- Dispatch ---
 
@@ -236,12 +254,19 @@ class FsspecOS:
         self._sync(self._fs._rm_file, self._to_str(path))
 
     def path_rmdir(self, path: PurePosixPath) -> None:
-        # Public sync API: mirrors `_rmdir` where implemented (not all async fs have it).
-        self._fs.rmdir(self._to_str(path))
+        if posixpath.normpath(self.path_absolute(path)) == "/":
+            raise OSError(errno.EBUSY, os.strerror(errno.EBUSY), "/")
+        str_path = self._to_str(path)
+        rmdir_async = getattr(self._fs, "_rmdir", None)
+        if inspect.iscoroutinefunction(rmdir_async):
+            self._sync(rmdir_async, str_path)
+        else:
+            self._fs.rmdir(str_path)
 
     def path_iterdir(self, path: PurePosixPath) -> list[PurePosixPath]:
         entries: list[str] = self._sync(self._fs._ls, self._to_str(path), False)
-        return [PurePosixPath(entry) for entry in entries]
+        # As pathlib: below `path`, whatever form the filesystem's own names have
+        return [PurePosixPath(path) / PurePosixPath(entry).name for entry in entries]
 
     def path_stat(self, path: PurePosixPath) -> object:
         from pydantic_monty import StatResult
@@ -260,8 +285,23 @@ class FsspecOS:
         return StatResult.file_stat(size=size, mode=mode or 0o644, mtime=mtime or None)
 
     def path_rename(self, path: PurePosixPath, target: PurePosixPath) -> None:
-        # Public sync API: mirrors `_mv` where implemented, else copy + remove.
-        self._fs.mv(self._to_str(path), self._to_str(target))
+        source, destination = (posixpath.normpath(self.path_absolute(p)) for p in (path, target))
+        if source == destination:
+            return
+        if destination.startswith(source.rstrip("/") + "/"):
+            # A copy into itself, and the removal of the source would take that along
+            raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), str(path), None, str(target))
+        src = self._to_str(path)
+        dst = self._to_str(target)
+        mv_async = getattr(self._fs, "_mv", None)
+        if inspect.iscoroutinefunction(mv_async):
+            self._sync(mv_async, src, dst)
+        elif self._fs.asynchronous:
+            recursive = self._sync(self._fs._isdir, src)
+            self._sync(self._fs._copy, src, dst, recursive=recursive)
+            self._sync(self._fs._rm, src, recursive=recursive)
+        else:
+            self._fs.mv(src, dst)
 
     def path_resolve(self, path: PurePosixPath) -> str:
         return self.path_absolute(path)

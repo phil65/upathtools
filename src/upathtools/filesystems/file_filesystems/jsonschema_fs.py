@@ -168,6 +168,7 @@ class JsonSchemaFileSystem(BaseAsyncFileFileSystem[JsonSchemaPath, JsonSchemaInf
         Returns:
             Configured filesystem instance with pre-loaded schema.
         """
+        kwargs["skip_instance_cache"] = True
         fs = cls(schema_url="<content>", **kwargs)
         text = content.decode("utf-8")
         # Try JSON first, then YAML
@@ -216,6 +217,7 @@ class JsonSchemaFileSystem(BaseAsyncFileFileSystem[JsonSchemaPath, JsonSchemaInf
         adapter: TypeAdapter[Any] = TypeAdapter(model)
         schema = adapter.json_schema()
 
+        kwargs["skip_instance_cache"] = True
         fs = cls(schema_url="<generated-from-type>", resolve_refs=resolve_refs, **kwargs)
         fs._schema = schema
         return fs

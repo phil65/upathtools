@@ -139,6 +139,7 @@ class OpenAPIFileSystem(BaseAsyncFileFileSystem[OpenAPIPath, OpenApiInfo]):
         """
         from openapi3 import OpenAPI
 
+        kwargs["skip_instance_cache"] = True
         fs = cls(spec_url="<content>", **kwargs)
         text = content.decode("utf-8")
         # Try JSON first, then YAML
