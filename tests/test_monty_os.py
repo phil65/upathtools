@@ -112,3 +112,29 @@ def test_async_true_filesystem_rename_and_rmdir() -> None:
 
     os_handler.path_rmdir(PurePosixPath("/empty"))
     assert os_handler.path_exists(PurePosixPath("/empty")) is False
+
+
+@pytest.mark.parametrize("root_class", ["DirFileSystem", "RootedFileSystem"])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_paths_on_a_rooted_filesystem(root_class: str, wrapped: bool) -> None:
+    """Relative and absolute paths name the same file below the root, without a double slash."""
+    from fsspec.implementations.dirfs import DirFileSystem
+
+    from upathtools.filesystems.base import WrapperFileSystem
+    from upathtools.filesystems.base.rooted import RootedFileSystem
+
+    memory = IsolatedMemoryFileSystem()
+    memory.pipe_file("/root/f.txt", b"hi")
+    memory.pipe_file("/root/sub/g.txt", b"there")
+    cls = {"DirFileSystem": DirFileSystem, "RootedFileSystem": RootedFileSystem}[root_class]
+    fs = cls("/root", memory)
+    os_handler = FsspecOS(WrapperFileSystem(fs, asynchronous=False) if wrapped else fs)
+    for prefix in ("", "/"):
+        name = f"out{len(prefix)}.txt"
+        assert os_handler("Path.read_text", (PurePosixPath(f"{prefix}f.txt"),)) == "hi"
+        assert os_handler("Path.read_text", (PurePosixPath(f"{prefix}sub/g.txt"),)) == "there"
+        os_handler("Path.write_text", (PurePosixPath(f"{prefix}{name}"), "new"))
+        assert memory.cat_file(f"/root/{name}") == b"new"
+    listing = os_handler("Path.iterdir", (PurePosixPath("."),))
+    assert {p.name for p in listing} == {"f.txt", "sub", "out0.txt", "out1.txt"}
+    assert not [p for p in memory.find("/") if "//" in p]

@@ -91,7 +91,6 @@ async def test_from_content_returns_distinct_instances_and_delegating_isolates_f
         JsonSchemaFileSystem,
         MarkdownFileSystem,
         OpenAPIFileSystem,
-        TreeSitterFileSystem,
     )
 
     md_a = MarkdownFileSystem.from_content(b"# A\nfirst\n")
@@ -118,12 +117,6 @@ async def test_from_content_returns_distinct_instances_and_delegating_isolates_f
     assert await jt_a._ls("properties", detail=False) == ["a"]
     assert await jt_b._ls("properties", detail=False) == ["b"]
 
-    ts_a = TreeSitterFileSystem.from_content(b"def a(): pass\n", language="python")
-    ts_b = TreeSitterFileSystem.from_content(b"def b(): pass\n", language="python")
-    assert ts_a is not ts_b
-    assert await ts_a._find("") == ["a"]
-    assert await ts_b._find("") == ["b"]
-
     spec_tmpl = b'{"openapi":"3.0.0","info":{"title":"%s","version":"1"},"paths":{}}'
     oa_a = OpenAPIFileSystem.from_content(spec_tmpl % b"one")
     oa_b = OpenAPIFileSystem.from_content(spec_tmpl % b"two")
@@ -137,3 +130,14 @@ async def test_from_content_returns_distinct_instances_and_delegating_isolates_f
     assert await fs._cat_file("/a.md::Title") == b"# Title\nfrom a"
     assert await fs._cat_file("/b.md::Title") == b"# Title\nfrom b"
     assert await fs._cat_file("/a.md::Title") == b"# Title\nfrom a"
+
+
+async def test_tree_sitter_from_content_returns_distinct_instances() -> None:
+    pytest.importorskip("tree_sitter")
+    from upathtools.filesystems import TreeSitterFileSystem
+
+    ts_a = TreeSitterFileSystem.from_content(b"def a(): pass\n", language="python")
+    ts_b = TreeSitterFileSystem.from_content(b"def b(): pass\n", language="python")
+    assert ts_a is not ts_b
+    assert await ts_a._find("") == ["a"]
+    assert await ts_b._find("") == ["b"]

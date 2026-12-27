@@ -37,6 +37,18 @@ if TYPE_CHECKING:
     from upathtools.filesystems.base import BaseAsyncFileSystem
 
 
+def _is_dir_fs(fs: AbstractFileSystem) -> bool:
+    """Whether `fs` is a DirFileSystem, or a wrapper that passes its paths on to one."""
+    from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
+    from fsspec.implementations.dirfs import DirFileSystem
+
+    from upathtools.filesystems.base import WrapperFileSystem
+
+    while isinstance(fs, (WrapperFileSystem, AsyncFileSystemWrapper)):
+        fs = fs.sync_fs if isinstance(fs, AsyncFileSystemWrapper) else fs.fs
+    return isinstance(fs, DirFileSystem)
+
+
 class FsspecOS:
     """Monty AbstractOS implementation backed by an fsspec BaseAsyncFileSystem.
 
@@ -64,6 +76,7 @@ class FsspecOS:
         self._fs: AsyncFileSystem = to_async_fs(fs, asynchronous=False)
         self._environ = environ or {}
         self._root_dir = PurePosixPath(root_dir)
+        self._is_rooted = _is_dir_fs(self._fs)
 
     def _sync[T](self, func: Callable[..., Coroutine[Any, Any, T]], *args: Any, **kwargs: Any) -> T:
         """Run an async method synchronously using the filesystem's event loop."""
@@ -74,7 +87,10 @@ class FsspecOS:
 
     def _to_str(self, path: PurePosixPath) -> str:
         """Convert a PurePosixPath to a string path for fsspec, resolving relative paths."""
-        return self.path_absolute(path)
+        absolute = self.path_absolute(path)
+        # A DirFileSystem puts its root and a "/" before the path: with another one, the path
+        # names a different file wherever "//" isn't the same as "/" (memory, object stores)
+        return absolute.lstrip("/") if self._is_rooted else absolute
 
     # --- Dispatch ---
 
