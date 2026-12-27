@@ -1,5 +1,6 @@
 """Tests for the fsspec -> pydantic-monty OS adapter."""
 
+import errno
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -189,6 +190,6 @@ def test_root_cannot_be_removed(path: str, tmp_path: Path) -> None:
 
     root = tmp_path / "root"
     root.mkdir()
-    with pytest.raises(OSError, match="busy"):
+    with pytest.raises(OSError, match=f"Errno {errno.EBUSY}"):
         FsspecOS(upath_to_fs(UPath(root)))("Path.rmdir", (PurePosixPath(path),))
     assert root.is_dir()
