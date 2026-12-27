@@ -1,11 +1,18 @@
 """Tests for the fsspec -> pydantic-monty OS adapter."""
 
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 import pytest
+from upath import UPath
 
 from upathtools.filesystems.isolated_memory_fs import IsolatedMemoryFileSystem
 
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from fsspec import AbstractFileSystem
 
 pydantic_monty = pytest.importorskip("pydantic_monty")
 
@@ -114,27 +121,74 @@ def test_async_true_filesystem_rename_and_rmdir() -> None:
     assert os_handler.path_exists(PurePosixPath("/empty")) is False
 
 
-@pytest.mark.parametrize("root_class", ["DirFileSystem", "RootedFileSystem"])
-@pytest.mark.parametrize("wrapped", [False, True])
-def test_paths_on_a_rooted_filesystem(root_class: str, wrapped: bool) -> None:
-    """Relative and absolute paths name the same file below the root, without a double slash."""
+def _rooted_filesystems() -> dict[str, Callable[[IsolatedMemoryFileSystem], AbstractFileSystem]]:
+    from fsspec.implementations.cached import SimpleCacheFileSystem
     from fsspec.implementations.dirfs import DirFileSystem
 
+    from upathtools.filesystems import OverlayFileSystem
     from upathtools.filesystems.base import WrapperFileSystem
     from upathtools.filesystems.base.rooted import RootedFileSystem
 
+    return {
+        "dir": lambda fs: DirFileSystem("/root", fs),
+        "rooted": lambda fs: RootedFileSystem("/root", fs),
+        "wrapped": lambda fs: WrapperFileSystem(DirFileSystem("/root", fs), asynchronous=False),
+        "overlay": lambda fs: OverlayFileSystem([DirFileSystem("/root", fs)]),
+        "cached": lambda fs: SimpleCacheFileSystem(fs=DirFileSystem("/root", fs)),
+    }
+
+
+@pytest.fixture
+def memory() -> IsolatedMemoryFileSystem:
     memory = IsolatedMemoryFileSystem()
     memory.pipe_file("/root/f.txt", b"hi")
     memory.pipe_file("/root/sub/g.txt", b"there")
-    cls = {"DirFileSystem": DirFileSystem, "RootedFileSystem": RootedFileSystem}[root_class]
-    fs = cls("/root", memory)
-    os_handler = FsspecOS(WrapperFileSystem(fs, asynchronous=False) if wrapped else fs)
+    return memory
+
+
+@pytest.mark.parametrize("kind", ["dir", "rooted", "wrapped", "overlay", "cached"])
+def test_paths_on_a_rooted_filesystem(kind: str, memory: IsolatedMemoryFileSystem) -> None:
+    """Relative and absolute paths name the same file below the root, without a double slash."""
+    os_handler = FsspecOS(_rooted_filesystems()[kind](memory))
     for prefix in ("", "/"):
-        name = f"out{len(prefix)}.txt"
         assert os_handler("Path.read_text", (PurePosixPath(f"{prefix}f.txt"),)) == "hi"
         assert os_handler("Path.read_text", (PurePosixPath(f"{prefix}sub/g.txt"),)) == "there"
-        os_handler("Path.write_text", (PurePosixPath(f"{prefix}{name}"), "new"))
-        assert memory.cat_file(f"/root/{name}") == b"new"
-    listing = os_handler("Path.iterdir", (PurePosixPath("."),))
-    assert {p.name for p in listing} == {"f.txt", "sub", "out0.txt", "out1.txt"}
+        if kind != "cached":  # writes nothing until the file is closed
+            name = f"out{len(prefix)}.txt"
+            os_handler("Path.write_text", (PurePosixPath(f"{prefix}{name}"), "new"))
+            assert memory.cat_file(f"/root/{name}") == b"new"
     assert not [p for p in memory.find("/") if "//" in p]
+
+
+@pytest.mark.parametrize("path", [".", "/", "/sub", "../sub"])
+def test_listed_paths_can_be_used(path: str, memory: IsolatedMemoryFileSystem) -> None:
+    os_handler = FsspecOS(_rooted_filesystems()["rooted"](memory), root_dir="/sub")
+    entries = os_handler("Path.iterdir", (PurePosixPath(path),))
+    assert isinstance(entries, list)
+    assert entries
+    for entry in entries:
+        assert os_handler("Path.exists", (entry,)), entry
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_rename_into_itself_loses_nothing(asynchronous: bool, tmp_path: Path) -> None:
+    from upathtools.helpers import upath_to_fs
+
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d" / "a.txt").write_text("a")
+    os_handler = FsspecOS(upath_to_fs(UPath(tmp_path), asynchronous=asynchronous))
+    with pytest.raises(OSError, match="Invalid argument"):
+        os_handler("Path.rename", (PurePosixPath("/d"), PurePosixPath("/d/inside")))
+    os_handler("Path.rename", (PurePosixPath("/d/a.txt"), PurePosixPath("/d/../d/a.txt")))
+    assert (tmp_path / "d" / "a.txt").read_text() == "a"
+
+
+@pytest.mark.parametrize("path", [".", "/", "/sub/.."])
+def test_root_cannot_be_removed(path: str, tmp_path: Path) -> None:
+    from upathtools.helpers import upath_to_fs
+
+    root = tmp_path / "root"
+    root.mkdir()
+    with pytest.raises(OSError, match="busy"):
+        FsspecOS(upath_to_fs(UPath(root)))("Path.rmdir", (PurePosixPath(path),))
+    assert root.is_dir()

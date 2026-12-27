@@ -21,8 +21,11 @@ Example::
     assert result == "world"
 """
 
+import errno
 import inspect
+import os
 from pathlib import PurePosixPath
+import posixpath
 from typing import TYPE_CHECKING, Any
 
 from upathtools.async_helpers import sync
@@ -37,16 +40,14 @@ if TYPE_CHECKING:
     from upathtools.filesystems.base import BaseAsyncFileSystem
 
 
-def _is_dir_fs(fs: AbstractFileSystem) -> bool:
-    """Whether `fs` is a DirFileSystem, or a wrapper that passes its paths on to one."""
-    from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
+def _is_dir_fs(fs: AbstractFileSystem | None) -> bool:
+    """Whether `fs` is a DirFileSystem, or passes its paths on to one (wrapper, cache, overlay)."""
     from fsspec.implementations.dirfs import DirFileSystem
 
-    from upathtools.filesystems.base import WrapperFileSystem
-
-    while isinstance(fs, (WrapperFileSystem, AsyncFileSystemWrapper)):
-        fs = fs.sync_fs if isinstance(fs, AsyncFileSystemWrapper) else fs.fs
-    return isinstance(fs, DirFileSystem)
+    if fs is None or isinstance(fs, DirFileSystem):
+        return fs is not None
+    inner = getattr(fs, "sync_fs", None) or getattr(fs, "fs", None)
+    return any(map(_is_dir_fs, [inner, *getattr(fs, "layers", ())]))
 
 
 class FsspecOS:
@@ -253,6 +254,8 @@ class FsspecOS:
         self._sync(self._fs._rm_file, self._to_str(path))
 
     def path_rmdir(self, path: PurePosixPath) -> None:
+        if posixpath.normpath(self.path_absolute(path)) == "/":
+            raise OSError(errno.EBUSY, os.strerror(errno.EBUSY), "/")
         str_path = self._to_str(path)
         rmdir_async = getattr(self._fs, "_rmdir", None)
         if inspect.iscoroutinefunction(rmdir_async):
@@ -262,7 +265,8 @@ class FsspecOS:
 
     def path_iterdir(self, path: PurePosixPath) -> list[PurePosixPath]:
         entries: list[str] = self._sync(self._fs._ls, self._to_str(path), False)
-        return [PurePosixPath(entry) for entry in entries]
+        # As pathlib: below `path`, whatever form the filesystem's own names have
+        return [PurePosixPath(path) / PurePosixPath(entry).name for entry in entries]
 
     def path_stat(self, path: PurePosixPath) -> object:
         from pydantic_monty import StatResult
@@ -281,16 +285,21 @@ class FsspecOS:
         return StatResult.file_stat(size=size, mode=mode or 0o644, mtime=mtime or None)
 
     def path_rename(self, path: PurePosixPath, target: PurePosixPath) -> None:
+        source, destination = (posixpath.normpath(self.path_absolute(p)) for p in (path, target))
+        if source == destination:
+            return
+        if destination.startswith(source.rstrip("/") + "/"):
+            # A copy into itself, and the removal of the source would take that along
+            raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), str(path), None, str(target))
         src = self._to_str(path)
         dst = self._to_str(target)
         mv_async = getattr(self._fs, "_mv", None)
         if inspect.iscoroutinefunction(mv_async):
             self._sync(mv_async, src, dst)
         elif self._fs.asynchronous:
-            if src != dst:
-                recursive = self._sync(self._fs._isdir, src)
-                self._sync(self._fs._copy, src, dst, recursive=recursive)
-                self._sync(self._fs._rm, src, recursive=recursive)
+            recursive = self._sync(self._fs._isdir, src)
+            self._sync(self._fs._copy, src, dst, recursive=recursive)
+            self._sync(self._fs._rm, src, recursive=recursive)
         else:
             self._fs.mv(src, dst)
 
