@@ -447,9 +447,6 @@ python-platform = "all"
 
 [tool.uv]
 default-groups = ["dev", "lint", "docs"]
-# microsandbox 0.8.6 and 0.8.7 were published without a Linux x86_64 or Windows wheel:
-# the universal lock picks the newest and `uv sync --all-extras` fails there.
-constraint-dependencies = ["microsandbox!=0.8.6,!=0.8.7"]
 override-dependencies = [
   "logfire>=4.0.0",
   # "agentpool>=1.15.0",
