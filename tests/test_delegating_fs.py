@@ -82,3 +82,58 @@ async def test_read_that_ends_after_a_change() -> None:
     assert await _sections(fs, "/doc.md") == ["New"]
     view = await fs._get_file_fs("/doc.md")
     assert await fs._get_file_fs("/doc.md") is view
+
+
+async def test_from_content_returns_distinct_instances_and_delegating_isolates_files() -> None:
+    from pydantic import BaseModel
+
+    from upathtools.filesystems import (
+        JsonSchemaFileSystem,
+        MarkdownFileSystem,
+        OpenAPIFileSystem,
+        TreeSitterFileSystem,
+    )
+
+    md_a = MarkdownFileSystem.from_content(b"# A\nfirst\n")
+    md_b = MarkdownFileSystem.from_content(b"# B\nsecond\n")
+    assert md_a is not md_b
+    assert await md_a._find("") == ["A"]
+    assert await md_b._find("") == ["B"]
+
+    js_a = JsonSchemaFileSystem.from_content(b'{"properties": {"a": {"type": "string"}}}')
+    js_b = JsonSchemaFileSystem.from_content(b'{"properties": {"b": {"type": "string"}}}')
+    assert js_a is not js_b
+    assert await js_a._ls("properties", detail=False) == ["a"]
+    assert await js_b._ls("properties", detail=False) == ["b"]
+
+    class ModelA(BaseModel):
+        a: str
+
+    class ModelB(BaseModel):
+        b: int
+
+    jt_a = JsonSchemaFileSystem.from_type(ModelA)
+    jt_b = JsonSchemaFileSystem.from_type(ModelB)
+    assert jt_a is not jt_b
+    assert await jt_a._ls("properties", detail=False) == ["a"]
+    assert await jt_b._ls("properties", detail=False) == ["b"]
+
+    ts_a = TreeSitterFileSystem.from_content(b"def a(): pass\n", language="python")
+    ts_b = TreeSitterFileSystem.from_content(b"def b(): pass\n", language="python")
+    assert ts_a is not ts_b
+    assert await ts_a._find("") == ["a"]
+    assert await ts_b._find("") == ["b"]
+
+    spec_tmpl = b'{"openapi":"3.0.0","info":{"title":"%s","version":"1"},"paths":{}}'
+    oa_a = OpenAPIFileSystem.from_content(spec_tmpl % b"one")
+    oa_b = OpenAPIFileSystem.from_content(spec_tmpl % b"two")
+    assert oa_a is not oa_b
+    assert b'"one"' in await oa_a._cat_file("info")
+    assert b'"two"' in await oa_b._cat_file("info")
+
+    fs = DelegatingFileSystem(_memory())
+    await fs._pipe_file("/a.md", b"# Title\nfrom a\n")
+    await fs._pipe_file("/b.md", b"# Title\nfrom b\n")
+    assert await fs._cat_file("/a.md::Title") == b"# Title\nfrom a"
+    assert await fs._cat_file("/b.md::Title") == b"# Title\nfrom b"
+    assert await fs._cat_file("/a.md::Title") == b"# Title\nfrom a"

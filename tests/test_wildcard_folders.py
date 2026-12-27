@@ -109,3 +109,44 @@ async def test_only_the_folder_is_searched(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(AsyncLocalFileSystem, "_find", record)
     assert len(await list_files(tmp_path / "[id]")) == len(FILES)
     assert searched == [AsyncLocalFileSystem._strip_protocol(str(tmp_path / "[id]"))]
+
+
+@pytest.mark.parametrize("name", NAMES)
+async def test_aglob_in_wildcard_folder(tmp_path: Path, name: str) -> None:
+    from upathtools import AsyncUPath
+    from upathtools.filesystems import UnionFileSystem
+
+    for other in ("i", "s", "axb", "what"):
+        (tmp_path / other).mkdir(parents=True, exist_ok=True)
+        (tmp_path / other / "other.tsx").write_text("other")
+    local_folder = _create(UPath(tmp_path / name))
+
+    mem = IsolatedMemoryFileSystem()
+    mem.pipe({
+        "/i/other.tsx": b"other",
+        f"/{name}/page.tsx": b"export page.tsx",
+        f"/{name}/deep/a.tsx": b"export deep/a.tsx",
+        f"/{name}/deep/deeper/b.tsx": b"export deep/deeper/b.tsx",
+        f"/{name}/deep/c.txt": b"export deep/c.txt",
+    })
+    union = UnionFileSystem({"m": mem})
+
+    targets = [
+        AsyncUPath._from_upath(local_folder),
+        AsyncLocalFileSystem().get_upath(str(tmp_path / name)),
+        mem.get_upath(f"/{name}", as_async=True),
+        union.get_upath(f"m/{name}"),
+    ]
+
+    for path_obj in targets:
+        prefix = path_obj.path.rstrip("/") + "/"
+        top_star = sorted([p.path.removeprefix(prefix) async for p in path_obj.aglob("*")])
+        assert top_star == ["deep", "page.tsx"]
+        top_tsx = sorted([p.path.removeprefix(prefix) async for p in path_obj.aglob("*.tsx")])
+        assert top_tsx == ["page.tsx"]
+        rec_tsx = sorted([p.path.removeprefix(prefix) async for p in path_obj.aglob("**/*.tsx")])
+        assert rec_tsx == ["deep/a.tsx", "deep/deeper/b.tsx", "page.tsx"]
+        arglob_tsx = sorted([p.path.removeprefix(prefix) async for p in path_obj.arglob("*.tsx")])
+        assert arglob_tsx == ["deep/a.tsx", "deep/deeper/b.tsx", "page.tsx"]
+        sub_tsx = sorted([p.path.removeprefix(prefix) async for p in path_obj.aglob("deep/*.tsx")])
+        assert sub_tsx == ["deep/a.tsx"]

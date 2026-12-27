@@ -205,6 +205,7 @@ class TreeSitterFileSystem(BaseAsyncFileFileSystem[TreeSitterPath, TreeSitterInf
         Returns:
             Configured filesystem instance with pre-loaded content.
         """
+        kwargs["skip_instance_cache"] = True
         fs = cls(source_file="<content>", language=language, **kwargs)
         fs._source = content.decode("utf-8")
         fs._parse_source()

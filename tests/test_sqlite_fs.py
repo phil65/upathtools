@@ -387,5 +387,47 @@ class TestSqliteFileSystemNonexistent:
             await fs._close()
 
 
+class TestSqliteFromFilesystemAsync:
+    """Regression tests for SqliteFileSystem.from_filesystem_async with DirFileSystem."""
+
+    async def test_dirfs_over_local_opens_target_not_cwd(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from upath import UPath
+
+        from upathtools.filesystems.delegating_fs import DelegatingFileSystem
+        from upathtools.helpers import upath_to_fs
+
+        data_dir = tmp_path / "data"
+        cwd_dir = tmp_path / "cwd"
+        data_dir.mkdir()
+        cwd_dir.mkdir()
+        monkeypatch.chdir(cwd_dir)
+
+        def create_db(path: Path, table_name: str) -> None:
+            conn = sqlite3.connect(path)
+            conn.execute(f"CREATE TABLE {table_name} (id INTEGER)")
+            conn.commit()
+            conn.close()
+
+        create_db(data_dir / "x.db", "wanted")
+
+        # String path -> DirFileSystem over AsyncLocalFileSystem: must not create x.db in cwd
+        str_fs = upath_to_fs(str(data_dir))
+        assert await DelegatingFileSystem(str_fs)._ls("x.db::", detail=False) == ["x.db::wanted"]
+        assert list(cwd_dir.iterdir()) == []
+
+        # UPath -> DirFileSystem over AsyncFileSystemWrapper
+        upath_fs = upath_to_fs(UPath(data_dir))
+        assert await DelegatingFileSystem(upath_fs)._ls("x.db::", detail=False) == ["x.db::wanted"]
+        assert list(cwd_dir.iterdir()) == []
+
+        # Even if cwd has its own x.db, must still read data_dir/x.db
+        create_db(cwd_dir / "x.db", "other")
+        assert await DelegatingFileSystem(upath_to_fs(str(data_dir)))._ls(
+            "x.db::", detail=False
+        ) == ["x.db::wanted"]
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-vv"])

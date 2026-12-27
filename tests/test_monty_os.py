@@ -65,3 +65,50 @@ def test_monty_directory_operations(fs: IsolatedMemoryFileSystem):
         "(size, names, Path('/d/b.txt').exists(), Path('/d/sub').exists())"
     )
     assert _run(code, FsspecOS(fs)) == (3, ["b.txt", "sub"], False, False)
+
+
+def test_root_dir_resolves_relative_paths(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fsspec.implementations.local import LocalFileSystem
+
+    ws = tmp_path / "ws"
+    cwd = tmp_path / "cwd"
+    ws.mkdir()
+    cwd.mkdir()
+    (ws / "f.txt").write_text("IN_WORKSPACE")
+    (cwd / "f.txt").write_text("IN_HOST_CWD")
+    monkeypatch.chdir(cwd)
+
+    os_handler = FsspecOS(LocalFileSystem(), root_dir=str(ws))
+    assert os_handler.path_read_text(PurePosixPath("f.txt")) == "IN_WORKSPACE"
+    assert os_handler.path_exists(PurePosixPath("f.txt")) is True
+    assert os_handler.path_is_file(PurePosixPath("f.txt")) is True
+
+    os_handler.path_write_text(PurePosixPath("created.txt"), "hello")
+    assert (ws / "created.txt").read_text() == "hello"
+    assert not (cwd / "created.txt").exists()
+
+    os_handler.path_mkdir(PurePosixPath("sub"), parents=False, exist_ok=False)
+    assert (ws / "sub").is_dir()
+    os_handler.path_rename(PurePosixPath("created.txt"), PurePosixPath("moved.txt"))
+    assert (ws / "moved.txt").read_text() == "hello"
+    assert not (ws / "created.txt").exists()
+    os_handler.path_unlink(PurePosixPath("moved.txt"))
+    assert not (ws / "moved.txt").exists()
+    os_handler.path_rmdir(PurePosixPath("sub"))
+    assert not (ws / "sub").exists()
+
+
+def test_async_true_filesystem_rename_and_rmdir() -> None:
+    from upathtools.filesystems import OverlayFileSystem
+
+    mem = IsolatedMemoryFileSystem()
+    mem.pipe_file("/a.txt", b"1")
+    mem.mkdir("/empty")
+    os_handler = FsspecOS(OverlayFileSystem([mem], asynchronous=True))
+
+    os_handler.path_rename(PurePosixPath("/a.txt"), PurePosixPath("/b.txt"))
+    assert os_handler.path_exists(PurePosixPath("/a.txt")) is False
+    assert os_handler.path_read_bytes(PurePosixPath("/b.txt")) == b"1"
+
+    os_handler.path_rmdir(PurePosixPath("/empty"))
+    assert os_handler.path_exists(PurePosixPath("/empty")) is False

@@ -117,6 +117,23 @@ class SqliteFileSystem(BaseAsyncFileFileSystem[SqlitePath, SqliteInfo]):
             db_path=path, target_protocol=target_protocol, target_options=target_options, **kwargs
         )
 
+    @staticmethod
+    def _resolve_local_path(fs: Any, path: str) -> str | None:
+        """Return the local filesystem path if `fs` directly backs local files."""
+        from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
+        from fsspec.implementations.dirfs import DirFileSystem
+        from fsspec.implementations.local import LocalFileSystem
+
+        if isinstance(fs, LocalFileSystem):
+            stripped = fs._strip_protocol(path)
+            return stripped if isinstance(stripped, str) else stripped[0]
+        if isinstance(fs, AsyncFileSystemWrapper):
+            return SqliteFileSystem._resolve_local_path(fs.sync_fs, path)
+        if isinstance(fs, DirFileSystem):
+            joined = fs._join(path)
+            return SqliteFileSystem._resolve_local_path(fs.fs, joined)
+        return None
+
     @classmethod
     async def from_filesystem_async(
         cls,
@@ -130,12 +147,9 @@ class SqliteFileSystem(BaseAsyncFileFileSystem[SqlitePath, SqliteInfo]):
         creates a temp copy but retains parent fs reference for potential
         write-back operations.
         """
-        from fsspec.implementations.local import LocalFileSystem
-
-        # Check if parent fs is local - if so, use file directly
-        underlying = getattr(fs, "fs", None)
-        if isinstance(fs, LocalFileSystem) or isinstance(underlying, LocalFileSystem):
-            return cls(db_path=path, parent_fs=fs, parent_path=path, **kwargs)
+        local_path = cls._resolve_local_path(fs, path)
+        if local_path is not None:
+            return cls(db_path=local_path, parent_fs=fs, parent_path=path, **kwargs)
 
         # Remote file - download to temp, keep parent reference for write-back
         content = await fs._cat_file(path)

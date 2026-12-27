@@ -36,7 +36,7 @@ from upathtools.filesystems.base.rooted import RootedFileSystem
 
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Collection
 
     from upath import UPath
 
@@ -731,6 +731,20 @@ class WrapperFileSystem(BufferedWriteFileSystem):
             info = {**info, "name": _normalize_mount_path(path)}
         return await self._apply_info_callback(info)
 
+    def _is_shadowed_by_virtual(
+        self,
+        norm: str,
+        entry_type: str | None,
+        virtual_norms: Collection[str],
+    ) -> bool:
+        """Whether a virtual mount entry replaces a base listing entry at `norm`."""
+        if norm not in virtual_norms:
+            return False
+        if norm in self._content_mounts or norm in self._fs_mounts:
+            return True
+        # Virtual parent directory of a deeper mount: replace a file, keep a real directory.
+        return entry_type is not None and entry_type != "directory"
+
     @overload
     async def _ls(
         self, path: str, detail: Literal[True] = ..., **kwargs: Any
@@ -773,8 +787,19 @@ class WrapperFileSystem(BufferedWriteFileSystem):
                     {**item, "name": f"{prefix}/{item['name'].lstrip('/')}".rstrip("/")}
                     for item in infos
                 ]
-            existing = {item["name"] for item in infos}
-            infos.extend(v for v in virtual if isinstance(v, dict) and v["name"] not in existing)
+            virtual_dicts = [v for v in virtual if isinstance(v, dict)]
+            virtual_norms = {_normalize_mount_path(v["name"]) for v in virtual_dicts}
+            infos = [
+                item
+                for item in infos
+                if not self._is_shadowed_by_virtual(
+                    _normalize_mount_path(item["name"]), item.get("type"), virtual_norms
+                )
+            ]
+            existing = {_normalize_mount_path(item["name"]) for item in infos}
+            infos.extend(
+                v for v in virtual_dicts if _normalize_mount_path(v["name"]) not in existing
+            )
             if self._ls_info_callback is not None or self._info_callback is not None:
                 return await self._apply_ls_info_callback(infos)
             return infos
@@ -782,8 +807,15 @@ class WrapperFileSystem(BufferedWriteFileSystem):
         names: list[str] = list(raw)
         if prefix is not None:
             names = [f"{prefix}/{name.lstrip('/')}".rstrip("/") for name in names]
-        existing_names = set(names)
-        names.extend(v for v in virtual if isinstance(v, str) and v not in existing_names)
+        virtual_strs = [v for v in virtual if isinstance(v, str)]
+        virtual_norms = {_normalize_mount_path(v) for v in virtual_strs}
+        names = [
+            name
+            for name in names
+            if not self._is_shadowed_by_virtual(_normalize_mount_path(name), None, virtual_norms)
+        ]
+        existing_names = {_normalize_mount_path(name) for name in names}
+        names.extend(v for v in virtual_strs if _normalize_mount_path(v) not in existing_names)
         return names
 
     async def _cat_file(

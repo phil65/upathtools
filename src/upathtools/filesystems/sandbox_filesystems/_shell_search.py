@@ -24,6 +24,7 @@ MAX_OUTPUT_BYTES = 10 * 1024 * 1024
 
 _RG_MARKER = "__upathtools_rg__"
 _GREP_MARKER = "__upathtools_grep__"
+_GREP_DIR_MARKER = "__upathtools_grep_dir__"
 
 
 def build_grep_script(
@@ -63,25 +64,34 @@ def build_grep_script(
     # rg --json prints begin/end records per file besides each match.
     rg_lines = 3 * limit + 16
 
-    grep_flags = ["-rnHIZ", "-E"]
+    base_grep_flags = ["-nHIZ", "-E"]
     if not case_sensitive:
-        grep_flags.append("-i")
-    if not hidden:
-        grep_flags.extend(["--exclude='.*'", "--exclude-dir='.*'"])
+        base_grep_flags.append("-i")
     for glob in globs or []:
         if glob.startswith("!"):
-            grep_flags.append(f"--exclude={shlex.quote(glob[1:])}")
+            base_grep_flags.append(f"--exclude={shlex.quote(glob[1:])}")
         else:
-            grep_flags.append(f"--include={shlex.quote(glob)}")
+            base_grep_flags.append(f"--include={shlex.quote(glob)}")
+
+    dir_grep_flags = ["-r", *base_grep_flags]
+    if not hidden:
+        dir_grep_flags.extend(["--exclude='.*'", "--exclude-dir='.?*'"])
+
+    encoded_path = base64.b64encode(path.encode("utf-8")).decode("ascii")
 
     return (
         "if command -v rg >/dev/null 2>&1; then "
         f"echo {_RG_MARKER}; "
         f"rg {' '.join(rg_flags)} -e {quoted_pattern} -- {quoted_path} "
         f"| head -n {rg_lines} | head -c {MAX_OUTPUT_BYTES}; "
+        f"elif [ -d {quoted_path} ]; then "
+        f"echo '{_GREP_DIR_MARKER} {encoded_path}'; "
+        f"cd -- {quoted_path} >/dev/null && "
+        f"grep {' '.join(dir_grep_flags)} -e {quoted_pattern} -- . "
+        f"| head -n {limit} | head -c {MAX_OUTPUT_BYTES}; "
         "else "
         f"echo {_GREP_MARKER}; "
-        f"grep {' '.join(grep_flags)} -e {quoted_pattern} -- {quoted_path} "
+        f"grep {' '.join(base_grep_flags)} -e {quoted_pattern} -- {quoted_path} "
         f"| head -n {limit} | head -c {MAX_OUTPUT_BYTES}; "
         "fi"
     )
@@ -120,7 +130,11 @@ def parse_grep_output(output: str, *, max_count: int | None = None) -> list[Grep
             )
             if len(matches) >= limit:
                 break
-    elif marker.strip() == _GREP_MARKER:
+    elif marker.strip() == _GREP_MARKER or marker.startswith(f"{_GREP_DIR_MARKER} "):
+        base_dir: str | None = None
+        if marker.startswith(f"{_GREP_DIR_MARKER} "):
+            encoded = marker.split(" ", 1)[1].strip()
+            base_dir = base64.b64decode(encoded).decode("utf-8")
         for line in body.splitlines():
             # -Z: "<path>\0<line>:<text>"
             file_path, sep, rest = line.partition("\0")
@@ -129,6 +143,9 @@ def parse_grep_output(output: str, *, max_count: int | None = None) -> list[Grep
             number, _, text = rest.partition(":")
             if not number.isdigit():
                 continue
+            if base_dir is not None:
+                rel = file_path.removeprefix("./")
+                file_path = f"/{rel}" if base_dir == "/" else f"{base_dir.rstrip('/')}/{rel}"
             matches.append(GrepMatch(path=file_path, line_number=int(number), text=text))
             if len(matches) >= limit:
                 break

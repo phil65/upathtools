@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import errno
+from glob import has_magic
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self, overload
 
@@ -274,8 +275,13 @@ class BaseUPath[TInfoDict = dict[str, Any]](UPath):
         # TODO: deal with None
         case_sensitive = case_sensitive or False
         fs = await self.afs()
-        full_pattern = str(self / pattern) if not pattern.startswith("/") else pattern
-        matches = await fs._glob(full_pattern)
+        if not pattern.startswith("/") and has_magic(self.path):
+            from upathtools.async_ops import _glob_below
+
+            matches: Any = list(await _glob_below(fs, self.path, pattern))
+        else:
+            full_pattern = str(self / pattern) if not pattern.startswith("/") else pattern
+            matches = await fs._glob(full_pattern)
         for match_path in matches:
             if isinstance(match_path, dict):
                 path_str = match_path.get("name", match_path.get("path", ""))
