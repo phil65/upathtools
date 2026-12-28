@@ -209,6 +209,48 @@ def test_move_distinguishes_a_link_from_its_target_in_another_layer(tmp_path) ->
     assert not (a / "dst").exists()
 
 
+def test_move_takes_file_links_along_with_their_targets(tmp_path) -> None:
+    a, b = tmp_path / "a", tmp_path / "b"
+    for layer in (a, b):
+        (layer / "src").mkdir(parents=True)
+    (tmp_path / "outside").write_bytes(b"outside")
+    (a / "src/real").write_bytes(b"real")
+    (b / "src/two").write_bytes(b"two")
+    # Links to a file of the same folder, of the other layer and outside (twice, as in a venv)
+    (a / "src/link").symlink_to("real")
+    (a / "src/other").symlink_to(b / "src/two")
+    (a / "src/python").symlink_to(tmp_path / "outside")
+    (a / "src/python3").symlink_to("python")
+
+    FlatUnionFileSystem([a, b]).mv("src", "new", recursive=True)
+
+    assert not (a / "src").exists()
+    assert not (b / "src").exists()
+    content = {path.name: path.read_bytes() for path in (a / "new").iterdir()}
+    assert content == {
+        "real": b"real",
+        "link": b"real",
+        "two": b"two",
+        "other": b"two",
+        "python": b"outside",
+        "python3": b"outside",
+    }
+    assert (tmp_path / "outside").read_bytes() == b"outside"
+
+
+def test_move_refuses_one_file_under_two_names() -> None:
+    memory = IsolatedMemoryFileSystem()
+    memory.pipe_file("/outer/src/deep/src/one", b"one")
+    fs = FlatUnionFileSystem([
+        DirFileSystem("/outer", fs=memory),
+        DirFileSystem("/outer/src/deep", fs=memory),
+    ])
+
+    with pytest.raises(OSError, match="aliased"):
+        fs.mv("src", "dst", recursive=True)
+    assert memory.find("/outer") == ["/outer/src/deep/src/one"]
+
+
 @pytest.mark.parametrize("link_to_source", [True, False])
 def test_move_refuses_hard_linked_targets_before_copying(tmp_path, *, link_to_source: bool) -> None:
     a, b = tmp_path / "a", tmp_path / "b"

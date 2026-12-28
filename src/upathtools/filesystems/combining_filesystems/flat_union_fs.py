@@ -477,6 +477,7 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
         """Identify the owners before copying. A merged folder has no single owner."""
         import asyncio
         import os
+        from pathlib import Path
 
         from upathtools.filesystems.base.protocols import SupportsRmdir
         from upathtools.filesystems.base.wrapper import (
@@ -497,10 +498,11 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
         files: dict[str, AsyncFileSystem] = {}
         folders: dict[str, list[AsyncFileSystem]] = {}
         sources: dict[tuple[str, Any], set[str]] = {}
+        entries: set[tuple[str, Any, str]] = set()
         destinations = set()
         checks: dict[str, tuple[AsyncFileSystem | None, str, int | None]] = {}
         for path, dst in zip(paths, targets, strict=True):
-            seen = set()
+            seen: dict[tuple[str, Any, str], str] = {}  # where it resolves to: its own place
             size = None
             for fs in self.filesystems:
                 try:
@@ -520,7 +522,12 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
                 if path in files or (not directory and path in folders):
                     msg = f"Cannot move shadowed path: {path}"
                     raise OSError(msg)
-                seen.add(identity)
+                seen[identity] = identity[2]
+                if info.get("islink") and (local := _local_file(fs, path)) is not None:
+                    # A link is an entry of its own: removing it leaves its target alone.
+                    link = Path(local[1])
+                    own = os.path.normcase(link.parent.resolve() / link.name)
+                    seen[identity] = own.replace("\\", "/")
                 if directory:
                     # Empty folders cannot disappear implicitly with their last child.
                     if (
@@ -536,12 +543,13 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
                     size = info.get("size")
             if not seen:
                 raise FileNotFoundError(path)
-            for kind, storage, place in seen:
-                names = sources.setdefault((kind, storage), set())
-                if place in names:
+            for (kind, storage, place), own in seen.items():
+                # The same entry under two names, not a link next to what it points to
+                if (kind, storage, own) in entries:
                     msg = f"Cannot move aliased source: {path}"
                     raise OSError(msg)
-                names.add(place)
+                entries.add((kind, storage, own))
+                sources.setdefault((kind, storage), set()).add(place)
 
             target, _ = await self._get_matching_fs(dst)
             if target is not None and await target._isdir(dst) != (path in folders):
