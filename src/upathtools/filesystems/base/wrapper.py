@@ -207,6 +207,35 @@ async def _move_paths(
     await fs._rm(sources, recursive=recursive)
 
 
+async def _copy_between_filesystems(
+    source: AsyncFileSystem, src: str, target: AsyncFileSystem, dst: str
+) -> None:
+    """Copy file contents or create a directory across mounts or layers."""
+    try:
+        data = await source._cat_file(src)
+    except OSError:
+        info = await source._info(src)
+        if info["type"] != "directory":
+            raise
+        if info.get("islink"):  # find lists the link but not the files behind it
+            msg = f"Cannot copy directory symlink: {src}"
+            raise OSError(msg) from None
+    else:
+        await target._pipe_file(dst, data)
+        return
+
+    msg = f"Cannot create directory: {dst}"
+    try:
+        await target._makedirs(dst, exist_ok=True)
+        # An object store may create the directory only when its children arrive.
+        if await target._isdir(dst) or await source._ls(src):
+            return
+    except FileNotFoundError as exc:
+        # Moves skip FileNotFoundError for virtual directories.
+        raise OSError(msg) from exc
+    raise OSError(msg)
+
+
 async def _copy_directories_first(
     fs: AsyncFileSystem,
     paths: list[str],

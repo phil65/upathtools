@@ -414,9 +414,9 @@ class OverlayFileSystem(BaseAsyncFileSystem[OverlayPath, OverlayInfo]):
             # Source is in upper layer, use its cp_file
             await src_fs._cp_file(path1, path2, **kwargs)
         else:
-            # Cross-layer copy: read from source layer, write to upper
-            content = await src_fs._cat_file(path1)
-            await self.upper_fs._pipe_file(path2, content)
+            from upathtools.filesystems.base.wrapper import _copy_between_filesystems
+
+            await _copy_between_filesystems(src_fs, path1, self.upper_fs, path2)
 
     async def _created(self, path: str) -> float:
         """Get creation time from the first layer that has the path."""
