@@ -26,17 +26,24 @@ Example:
     ```
 """
 
+import asyncio
+import inspect
+import io
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 import fsspec
 from fsspec.asyn import AsyncFileSystem
+from fsspec.implementations.local import LocalFileSystem
+from fsspec.spec import AbstractBufferedFile
+from fsspec.utils import infer_compression
 
 from upathtools.async_ops import is_loop_bound, to_async_fs
-from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
+from upathtools.filesystems.async_local_fs import AsyncLocalFileSystem
+from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo, WrapperFileSystem
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from fsspec.spec import AbstractFileSystem
 
@@ -57,7 +64,7 @@ class AutoExpandPath(BaseUPath[AutoExpandInfo]):
 
 # Default handlers mapping extension to (protocol, fs_kwargs_factory)
 # The factory takes the parent fs and file path, returns kwargs for the expansion fs
-type ExpanderFactory = Callable[[AsyncFileSystem, str], dict[str, Any]]
+type ExpanderFactory = Callable[[AsyncFileSystem, str], dict[str, Any] | Awaitable[dict[str, Any]]]
 
 
 def main_protocol(fs: AbstractFileSystem) -> str:
@@ -66,13 +73,27 @@ def main_protocol(fs: AbstractFileSystem) -> str:
     return protocol if isinstance(protocol, str) else protocol[0]
 
 
+def _archive_options(fo: io.IOBase, path: str) -> dict[str, Any]:
+    options: dict[str, Any] = {"fo": fo, "skip_instance_cache": True}
+    # BytesIO carries no filename for tar compression inference.
+    compression = "gzip" if path.lower().endswith(".tgz") else infer_compression(path)
+    if compression and compression != "zip":
+        options["compression"] = compression
+    return options
+
+
+async def _archive_kwargs(fs: AsyncFileSystem, path: str) -> dict[str, Any]:
+    # Opening by protocol would lose the parent's root, credentials or isolated store.
+    return _archive_options(io.BytesIO(await fs._cat_file(path)), path)
+
+
 DEFAULT_EXPANDERS: dict[str, tuple[str, ExpanderFactory]] = {
-    ".zip": ("zip", lambda fs, path: {"fo": path, "target_protocol": main_protocol(fs)}),
-    ".tar": ("tar", lambda fs, path: {"fo": path, "target_protocol": main_protocol(fs)}),
-    ".tar.gz": ("tar", lambda fs, path: {"fo": path, "target_protocol": main_protocol(fs)}),
-    ".tgz": ("tar", lambda fs, path: {"fo": path, "target_protocol": main_protocol(fs)}),
-    ".tar.bz2": ("tar", lambda fs, path: {"fo": path, "target_protocol": main_protocol(fs)}),
-    ".tar.xz": ("tar", lambda fs, path: {"fo": path, "target_protocol": main_protocol(fs)}),
+    ".zip": ("zip", _archive_kwargs),
+    ".tar": ("tar", _archive_kwargs),
+    ".tar.gz": ("tar", _archive_kwargs),
+    ".tgz": ("tar", _archive_kwargs),
+    ".tar.bz2": ("tar", _archive_kwargs),
+    ".tar.xz": ("tar", _archive_kwargs),
 }
 
 
@@ -124,8 +145,9 @@ class AutoExpandFS(BaseAsyncFileSystem[AutoExpandPath, AutoExpandInfo]):
         assert fs
         # Wrap non-async filesystems
         self.fs = to_async_fs(fs)
+        self._local_fs = fs if type(fs) in (LocalFileSystem, AsyncLocalFileSystem) else None
         self.expanders = {**DEFAULT_EXPANDERS, **(expanders or {})}
-        self._expansion_cache: dict[str, AsyncFileSystem] = {}
+        self._expansion_cache: dict[str, tuple[tuple[Any, Any], AsyncFileSystem]] = {}
 
     def _inner_path(self, path: str) -> str:
         """``path`` as the wrapped filesystem spells it (without protocol, its own root)."""
@@ -168,35 +190,52 @@ class AutoExpandFS(BaseAsyncFileSystem[AutoExpandPath, AutoExpandInfo]):
             if ext is None:
                 continue
 
-            try:  # Check if this is actually a file on the underlying fs
+            try:
                 info = await self.fs._info(current_path)
-                if info.get("type") == "file":
-                    # Get or create expansion filesystem
-                    expansion_fs = self._get_expansion_fs(current_path, ext)
-                    # Remaining path is everything after this part
-                    remaining = "/".join(parts[i + 1 :])
-                    return expansion_fs, remaining or "/", current_path
             except FileNotFoundError:
-                # Not a file, continue checking
-                pass
+                continue
+            if info.get("type") == "file":
+                expansion_fs = await self._get_expansion_fs(current_path, ext, info)
+                remaining = "/".join(parts[i + 1 :])
+                return expansion_fs, remaining or "/", current_path
 
         # No expansion needed
         return self.fs, path, ""
 
-    def _get_expansion_fs(self, file_path: str, ext: str) -> AsyncFileSystem:
+    async def _get_expansion_fs(
+        self, file_path: str, ext: str, info: dict[str, Any]
+    ) -> AsyncFileSystem:
         """Get or create filesystem for expanding a file."""
         from upathtools import core
 
-        if file_path in self._expansion_cache:
-            return self._expansion_cache[file_path]
+        # MemoryFileSystem reports a fresh creation time on replacement, but no mtime.
+        version = (info.get("size"), info.get("mtime", info.get("created")))
+        cached = self._expansion_cache.get(file_path)
+        if cached is not None and cached[0] == version:
+            return cached[1]
 
         protocol, kwargs_factory = self.expanders[ext]
-        kwargs = kwargs_factory(self.fs, file_path)
-        expansion_fs = core.filesystem(protocol, **kwargs)
+        mounted = (
+            isinstance(self.fs, WrapperFileSystem)
+            and self.fs._resolve_mount(file_path)[0] != "none"
+        )
+        if kwargs_factory is _archive_kwargs and self._local_fs is not None and not mounted:
+            # Read ranges via the parent's cat_file. Keeping a local handle open
+            # for the life of the cached index prevents replacement on Windows.
+            fo = AbstractBufferedFile(
+                self._local_fs, file_path, size=info["size"], block_size=64 * 1024
+            )
+            kwargs = _archive_options(fo, file_path)
+            expansion_fs = await asyncio.to_thread(core.filesystem, protocol, **kwargs)
+        else:
+            kwargs = kwargs_factory(self.fs, file_path)
+            if inspect.isawaitable(kwargs):
+                kwargs = await kwargs
+            expansion_fs = core.filesystem(protocol, **kwargs)
         # Wrap non-async filesystems
         expansion_fs = to_async_fs(expansion_fs)
 
-        self._expansion_cache[file_path] = expansion_fs
+        self._expansion_cache[file_path] = (version, expansion_fs)
         return expansion_fs
 
     async def _info(self, path: str, **kwargs: Any) -> AutoExpandInfo:
@@ -255,7 +294,7 @@ class AutoExpandFS(BaseAsyncFileSystem[AutoExpandPath, AutoExpandInfo]):
                     info = await self.fs._info(path)
                     if info.get("type") == "file":
                         # List contents of expanded file
-                        expansion_fs = self._get_expansion_fs(path, ext)
+                        expansion_fs = await self._get_expansion_fs(path, ext, info)
                         items = await expansion_fs._ls("/", detail=True)
 
                         if not detail:
@@ -369,7 +408,7 @@ class AutoExpandFS(BaseAsyncFileSystem[AutoExpandPath, AutoExpandInfo]):
         Args:
             extension: File extension (e.g., ".md", ".json")
             protocol: fsspec protocol to use for expansion
-            kwargs_factory: Factory function that takes (fs, path) and returns
+            kwargs_factory: Sync or async function that takes (fs, path) and returns
                            kwargs for creating the expansion filesystem
         """
         self.expanders[extension] = (protocol, kwargs_factory)
