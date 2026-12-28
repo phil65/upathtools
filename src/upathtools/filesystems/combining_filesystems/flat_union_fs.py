@@ -120,6 +120,21 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
         self.filesystems = resolved_filesystems
         logger.debug("Created FlatUnionFileSystem with %d filesystems", len(resolved_filesystems))
 
+    @overload
+    @classmethod
+    def _strip_protocol(cls, path: str) -> str: ...
+
+    @overload
+    @classmethod
+    def _strip_protocol(cls, path: list[str]) -> list[str]: ...
+
+    @classmethod
+    def _strip_protocol(cls, path: str | list[str]) -> str | list[str]:
+        """Match listing names by keeping the leading slash only for the root."""
+        if isinstance(path, list):
+            return [cls._strip_protocol(p) for p in path]
+        return super()._strip_protocol(path).lstrip("/") or cls.root_marker
+
     @staticmethod
     def _get_kwargs_from_urls(path: str) -> dict[str, Any]:
         """Parse flatunion URL and return constructor kwargs.
