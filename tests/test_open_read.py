@@ -20,7 +20,7 @@ def test_open_markdown_section() -> None:
         assert file.read() == text.encode()
     path = fs.get_upath("Title")
     assert path.read_bytes() == text.encode()
-    assert path.read_text() == text
+    assert path.read_text(encoding="utf-8") == text
 
 
 def test_open_model_fields() -> None:
