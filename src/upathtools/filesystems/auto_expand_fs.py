@@ -27,13 +27,17 @@ Example:
 """
 
 import asyncio
+import errno
 import inspect
 import io
+import threading
 from typing import TYPE_CHECKING, Any, Literal, overload
+import weakref
 
 import fsspec
 from fsspec.asyn import AsyncFileSystem
 from fsspec.implementations.local import LocalFileSystem
+from fsspec.implementations.tar import TarFileSystem
 from fsspec.spec import AbstractBufferedFile
 from fsspec.utils import infer_compression
 
@@ -71,6 +75,30 @@ def main_protocol(fs: AbstractFileSystem) -> str:
     """A filesystem's protocol as one string (fsspec allows a tuple of aliases)."""
     protocol = fs.protocol
     return protocol if isinstance(protocol, str) else protocol[0]
+
+
+class _LocalArchive(AbstractBufferedFile):
+    """Reads ranges of a local file, without keeping it open."""
+
+    def seek(self, loc: int, whence: int = 0) -> int:
+        try:
+            return super().seek(loc, whence)
+        except ValueError as exc:  # zipfile expects an OSError for a file that is too short
+            raise OSError(errno.EINVAL, str(exc)) from exc
+
+
+class _TarArchive(TarFileSystem):
+    """Reads one member at a time: they share the position in the archive."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._read_lock = threading.Lock()
+        super().__init__(*args, **kwargs)
+
+    def cat_file(
+        self, path: str, start: int | None = None, end: int | None = None, **kwargs: Any
+    ) -> bytes:
+        with self._read_lock:
+            return super().cat_file(path, start=start, end=end, **kwargs)
 
 
 def _archive_options(fo: io.IOBase, path: str) -> dict[str, Any]:
@@ -148,6 +176,10 @@ class AutoExpandFS(BaseAsyncFileSystem[AutoExpandPath, AutoExpandInfo]):
         self._local_fs = fs if type(fs) in (LocalFileSystem, AsyncLocalFileSystem) else None
         self.expanders = {**DEFAULT_EXPANDERS, **(expanders or {})}
         self._expansion_cache: dict[str, tuple[tuple[Any, Any], AsyncFileSystem]] = {}
+        # Per event loop: an asyncio lock can't be shared between them
+        self._expansion_locks: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, dict[str, asyncio.Lock]
+        ] = weakref.WeakKeyDictionary()
 
     def _inner_path(self, path: str) -> str:
         """``path`` as the wrapped filesystem spells it (without protocol, its own root)."""
@@ -202,41 +234,64 @@ class AutoExpandFS(BaseAsyncFileSystem[AutoExpandPath, AutoExpandInfo]):
         # No expansion needed
         return self.fs, path, ""
 
+    def _lock(self, file_path: str) -> asyncio.Lock:
+        locks = self._expansion_locks.setdefault(asyncio.get_running_loop(), {})
+        return locks.setdefault(file_path, asyncio.Lock())
+
     async def _get_expansion_fs(
         self, file_path: str, ext: str, info: dict[str, Any]
     ) -> AsyncFileSystem:
         """Get or create filesystem for expanding a file."""
-        from upathtools import core
 
         # MemoryFileSystem reports a fresh creation time on replacement, but no mtime.
-        version = (info.get("size"), info.get("mtime", info.get("created")))
-        cached = self._expansion_cache.get(file_path)
-        if cached is not None and cached[0] == version:
-            return cached[1]
+        def current(info: dict[str, Any]) -> tuple[tuple[Any, Any], AsyncFileSystem | None]:
+            version = (info.get("size"), info.get("mtime", info.get("created")))
+            cached = self._expansion_cache.get(file_path)
+            return version, cached[1] if cached is not None and cached[0] == version else None
+
+        _, expansion_fs = current(info)
+        if expansion_fs is not None:
+            return expansion_fs
+        # Simultaneous first reads share one index, and one download of a remote archive
+        async with self._lock(file_path):
+            info = await self.fs._info(file_path)  # it can have changed while waiting
+            version, expansion_fs = current(info)
+            if expansion_fs is not None:
+                return expansion_fs
+            expansion_fs = await self._create_expansion_fs(file_path, ext, info)
+            self._expansion_cache[file_path] = (version, expansion_fs)
+            return expansion_fs
+
+    async def _create_expansion_fs(
+        self, file_path: str, ext: str, info: dict[str, Any]
+    ) -> AsyncFileSystem:
+        from upathtools import core
 
         protocol, kwargs_factory = self.expanders[ext]
+        if kwargs_factory is not _archive_kwargs:
+            kwargs = kwargs_factory(self.fs, file_path)
+            if inspect.isawaitable(kwargs):
+                kwargs = await kwargs
+            return to_async_fs(core.filesystem(protocol, **kwargs))
+
         mounted = (
             isinstance(self.fs, WrapperFileSystem)
             and self.fs._resolve_mount(file_path)[0] != "none"
         )
-        if kwargs_factory is _archive_kwargs and self._local_fs is not None and not mounted:
+        if self._local_fs is not None and not mounted:
             # Read ranges via the parent's cat_file. Keeping a local handle open
             # for the life of the cached index prevents replacement on Windows.
-            fo = AbstractBufferedFile(
-                self._local_fs, file_path, size=info["size"], block_size=64 * 1024
-            )
+            fo = _LocalArchive(self._local_fs, file_path, size=info["size"], block_size=64 * 1024)
             kwargs = _archive_options(fo, file_path)
-            expansion_fs = await asyncio.to_thread(core.filesystem, protocol, **kwargs)
         else:
-            kwargs = kwargs_factory(self.fs, file_path)
-            if inspect.isawaitable(kwargs):
-                kwargs = await kwargs
-            expansion_fs = core.filesystem(protocol, **kwargs)
-        # Wrap non-async filesystems
-        expansion_fs = to_async_fs(expansion_fs)
+            kwargs = await _archive_kwargs(self.fs, file_path)
 
-        self._expansion_cache[file_path] = (version, expansion_fs)
-        return expansion_fs
+        def create() -> AbstractFileSystem:
+            fs = _TarArchive(**kwargs) if protocol == "tar" else core.filesystem(protocol, **kwargs)
+            fs.ls("/")  # builds the listing here: fsspec shows a half-built one to other threads
+            return fs
+
+        return to_async_fs(await asyncio.to_thread(create))
 
     async def _info(self, path: str, **kwargs: Any) -> AutoExpandInfo:
         """Get info about a path."""
@@ -368,7 +423,10 @@ class AutoExpandFS(BaseAsyncFileSystem[AutoExpandPath, AutoExpandInfo]):
         self, path: str, start: int | None = None, end: int | None = None, **kwargs: Any
     ) -> bytes:
         """Read file contents."""
-        fs, inner_path, _expanded_file = await self._parse_path(path)
+        fs, inner_path, expanded_file = await self._parse_path(path)
+        if isinstance(getattr(getattr(fs, "fs", None), "sync_fs", None), _TarArchive):
+            async with self._lock(expanded_file):  # wait here, not in a worker thread
+                return await fs._cat_file(inner_path, start=start, end=end, **kwargs)
         return await fs._cat_file(inner_path, start=start, end=end, **kwargs)
 
     async def _pipe_file(self, path: str, value: bytes, **kwargs: Any) -> None:

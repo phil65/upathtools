@@ -1,3 +1,4 @@
+import asyncio
 import importlib.util
 import io
 import tarfile
@@ -169,6 +170,61 @@ async def test_zip_refreshes_on_size_or_mtime_change(monkeypatch: pytest.MonkeyP
     # Same modification time, different length.
     memory.pipe_file("/a.zip", zip_bytes("new.txt", "longer"))
     assert await fs._cat_file("/a.zip/new.txt") == b"longer"
+
+
+async def test_simultaneous_first_reads_load_the_archive_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    memory = IsolatedMemoryFileSystem()
+    memory.pipe_file("/a.zip", zip_bytes("x.txt", "x"))
+    parent = WrapperFileSystem(memory)
+    read = AsyncMock(wraps=parent._cat_file)
+    monkeypatch.setattr(parent, "_cat_file", read)
+    fs = AutoExpandFS(parent)
+    assert await asyncio.gather(*[fs._cat_file("/a.zip/x.txt") for _ in range(20)]) == [b"x"] * 20
+    read.assert_awaited_once()
+
+
+async def test_archive_replaced_between_info_and_reading() -> None:
+    memory = IsolatedMemoryFileSystem()
+    memory.pipe_file("/a.zip", zip_bytes("old.txt", "old"))
+    fs = AutoExpandFS(memory)
+    old = await fs.fs._info("/a.zip")
+    memory.pipe_file("/a.zip", zip_bytes("new.txt", "new content"))
+    assert await fs._cat_file("/a.zip/new.txt") == b"new content"
+    current = fs._expansion_cache["/a.zip"]
+    assert await fs._get_expansion_fs("/a.zip", ".zip", old) is current[1]
+    assert fs._expansion_cache["/a.zip"] == current
+
+
+@pytest.mark.parametrize("local", [True, False])
+@pytest.mark.parametrize(("suffix", "mode"), [(".tar", "w"), (".tgz", "w:gz")])
+async def test_simultaneous_tar_reads_return_their_own_member(
+    tmp_path: Path, suffix: str, mode: Literal["w", "w:gz"], local: bool
+) -> None:
+    members = {f"{i}.bin": bytes([i]) * 50_000 for i in range(60)}
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode=mode) as archive:
+        for name, data in members.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+    parent = LocalFileSystem() if local else IsolatedMemoryFileSystem()
+    path = f"{tmp_path.as_posix()}/a{suffix}" if local else f"/a{suffix}"
+    parent.pipe_file(path, buffer.getvalue())
+    fs = AutoExpandFS(parent)
+    contents = await asyncio.gather(*[fs._cat_file(f"{path}/{name}") for name in members])
+    listings = await asyncio.gather(*[fs._ls(path, detail=False) for _ in range(20)])
+    assert all(len(listing) == len(members) for listing in listings)
+    wrong = [name for name, data in zip(members, contents, strict=True) if members[name] != data]
+    assert not wrong
+
+
+@pytest.mark.parametrize("content", [b"", b"no zip"])
+async def test_broken_local_zip(tmp_path: Path, content: bytes) -> None:
+    (tmp_path / "a.zip").write_bytes(content)
+    with pytest.raises(zipfile.BadZipFile):
+        await AutoExpandFS(LocalFileSystem())._ls(f"{tmp_path.as_posix()}/a.zip")
 
 
 def test_markdown_expander(workspace: Path) -> None:
