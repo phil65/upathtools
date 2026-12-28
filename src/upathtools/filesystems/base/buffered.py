@@ -1,13 +1,16 @@
 """`open()` for writing on filesystems that write whole files."""
 
 import contextlib
+from glob import has_magic
 import io
 import os
 import re
 from typing import Any
 
 from fsspec.asyn import AsyncFileSystem
+from fsspec.implementations.local import trailing_sep
 from fsspec.spec import AbstractBufferedFile, AbstractFileSystem
+from fsspec.utils import other_paths
 
 from upathtools.filesystems.base.file_objects import BufferedWriter
 from upathtools.filesystems.base.rooted import check_found_name
@@ -95,3 +98,45 @@ class BufferedWriteFileSystem(AsyncFileSystem):
                 folder = next((f for f in folders if found.startswith(f"{f}/")), "")
                 check_found_name(found.removeprefix(folder))
         return expanded
+
+    async def _copy(
+        self,
+        path1: str | list[str],
+        path2: str | list[str],
+        recursive: bool = False,
+        on_error: str | None = None,
+        maxdepth: int | None = None,
+        batch_size: int | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Copy a tree in directory order, keeping fsspec's destination naming."""
+        from upathtools.filesystems.base.wrapper import _copy_directories_first
+
+        default = super()._copy
+        has_own = getattr(default, "__func__", None) is not AsyncFileSystem._copy
+        if has_own or not recursive or not isinstance(path1, str) or not isinstance(path2, str):
+            await default(
+                path1,
+                path2,
+                recursive=recursive,
+                on_error=on_error,
+                maxdepth=maxdepth,
+                batch_size=batch_size,
+                **kwargs,
+            )
+            return
+        # Keep directories even with maxdepth: files below them need their parents.
+        paths = await self._expand_path(path1, recursive=True, maxdepth=maxdepth)
+        into = (
+            len(paths) == 1
+            if has_magic(path1)
+            else not trailing_sep(path1) and (trailing_sep(path2) or await self._isdir(path2))
+        )
+        await _copy_directories_first(
+            self,
+            paths,
+            other_paths(paths, path2, exists=into),
+            batch_size=batch_size or self.batch_size,
+            on_error=on_error,
+            **kwargs,
+        )

@@ -213,7 +213,8 @@ async def _copy_directories_first(
     targets: list[str],
     *,
     batch_size: int | None,
-    ignore_missing: bool = False,
+    on_error: str | None = "raise",
+    skip_missing_dirs: bool = False,
     **kwargs: Any,
 ) -> None:
     """Copy each path to its target: some filesystems need the directories for the files."""
@@ -231,10 +232,15 @@ async def _copy_directories_first(
             nofiles=True,
         )
         for (path, _), result in zip(pairs, results, strict=True):
-            if isinstance(result, FileNotFoundError) and (
-                ignore_missing or path in parents or await fs._isdir(path)
-            ):
-                continue
+            if isinstance(result, FileNotFoundError):
+                if skip_missing_dirs and (path in parents or await fs._isdir(path)):
+                    continue
+                # Copying a child may create an implicit parent. Otherwise, only a
+                # vanished source should be skipped by default.
+                if on_error == "ignore" or (
+                    on_error is None and (path in parents or not await fs._exists(path))
+                ):
+                    continue
             if isinstance(result, BaseException):
                 raise result
 
@@ -288,7 +294,9 @@ async def _checked_copy_and_remove(
         return
     sources = set(paths)
 
-    await _copy_directories_first(fs, paths, targets, batch_size=batch_size, **kwargs)
+    await _copy_directories_first(
+        fs, paths, targets, batch_size=batch_size, skip_missing_dirs=True, **kwargs
+    )
     parents = {_parent(path) for path in paths}
     if recursive and any(_has_parent(path, sources) for path in {*await expand()} - sources):
         msg = f"{source} has new files (is {target} a link into it?), so it is not removed"
@@ -965,31 +973,7 @@ class WrapperFileSystem(BufferedWriteFileSystem):
     ) -> None:
         self._ensure_initialized()
         if self._content_mounts or self._fs_mounts:
-            if not recursive or kwargs.get("maxdepth") is not None or not isinstance(path1, str):
-                await AsyncFileSystem._copy(
-                    self, path1, path2, recursive=recursive, overwrite=overwrite, **kwargs
-                )
-                return
-            # The same paths as in fsspec, which copies files before their directories exist
-            # and ignores the errors
-            kwargs.pop("maxdepth", None)
-            batch_size = kwargs.pop("batch_size", None) or self.batch_size
-            ignore_missing = kwargs.pop("on_error", None) in (None, "ignore")
-            paths = await self._expand_path(path1, recursive=True)
-            into = (
-                len(paths) == 1
-                if has_magic(path1)
-                else not path1.endswith("/") and (path2.endswith("/") or await self._isdir(path2))
-            )
-            await _copy_directories_first(
-                self,
-                paths,
-                other_paths(paths, path2, exists=into),
-                batch_size=batch_size,
-                ignore_missing=ignore_missing,
-                overwrite=overwrite,
-                **kwargs,
-            )
+            await super()._copy(path1, path2, recursive=recursive, overwrite=overwrite, **kwargs)
             return
         await self.fs._copy(path1, path2, recursive=recursive, overwrite=overwrite, **kwargs)
 
