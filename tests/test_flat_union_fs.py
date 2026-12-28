@@ -1,6 +1,30 @@
 """Tests for FlatUnionFileSystem."""
 
+import pytest
+
 from upathtools.filesystems import FlatUnionFileSystem, IsolatedMemoryFileSystem
+
+
+@pytest.mark.parametrize("prefix", ["", "/", "flatunion://", "flatunion:///"])
+def test_glob_uses_listing_names_with_or_without_a_leading_slash(prefix: str) -> None:
+    memory = IsolatedMemoryFileSystem()
+    memory.pipe({"/d/s/f": b"f", "/d/g": b"g"})
+    fs = FlatUnionFileSystem([memory])
+
+    assert fs.glob(f"{prefix}*") == ["d"]
+    assert fs.glob(f"{prefix}d/*") == ["d/g", "d/s"]
+
+
+@pytest.mark.parametrize("move", [False, True])
+def test_recursive_copy_and_move_with_leading_slashes(*, move: bool) -> None:
+    memory = IsolatedMemoryFileSystem()
+    memory.pipe({"/d/s/f": b"f", "/d/g": b"g"})
+    fs = FlatUnionFileSystem([memory, IsolatedMemoryFileSystem()])
+
+    operation = fs.mv if move else fs.copy
+    operation("/d/s", "/c", recursive=True)
+    assert fs.find("/") == (["c/f", "d/g"] if move else ["c/f", "d/g", "d/s/f"])
+    assert fs.cat_file("/c/f") == b"f"
 
 
 async def test_ls_and_info_return_full_paths_for_find_glob_grep() -> None:
