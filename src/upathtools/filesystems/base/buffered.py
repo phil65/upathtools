@@ -138,5 +138,8 @@ class BufferedWriteFileSystem(AsyncFileSystem):
             other_paths(paths, path2, exists=into),
             batch_size=batch_size or self.batch_size,
             on_error=on_error,
+            # A folder whose content is too deep has no copied child to create it: object
+            # stores and copies between mounts can't copy it, and fsspec leaves it out
+            skip_missing_dirs=on_error is None and maxdepth is not None,
             **kwargs,
         )

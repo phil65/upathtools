@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from upathtools import upath_to_fs
-from upathtools.filesystems import AsyncLocalFileSystem, UnionFileSystem
+from upathtools.filesystems import AsyncLocalFileSystem, IsolatedMemoryFileSystem, UnionFileSystem
 
 
 async def test_recursive_copy_waits_for_directories(tmp_path: Path) -> None:
@@ -54,6 +54,14 @@ def test_recursive_union_copy_with_maxdepth(tmp_path: Path) -> None:
     fs.copy("m/src", "m/dst", recursive=True, maxdepth=2)
     assert (tmp_path / "dst/sub/file").read_bytes() == b"copy me"
     assert not (tmp_path / "dst/sub/deep/file").exists()
+
+
+async def test_recursive_copy_with_maxdepth_skips_virtual_directories_at_the_limit() -> None:
+    source, target = IsolatedMemoryFileSystem(), IsolatedMemoryFileSystem()
+    source.pipe({"/src/file": b"copy me", "/src/sub/file": b"too deep"})
+    fs = UnionFileSystem({"a": source, "b": target})
+    await fs._copy("a/src", "b/dst", recursive=True, maxdepth=1)
+    assert target.find("/") == ["/dst/file"]
 
 
 async def test_recursive_copy_missing_destination_parent(tmp_path: Path) -> None:
