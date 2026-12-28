@@ -11,7 +11,7 @@ from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
 
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Callable, Sequence
 
     from fsspec.asyn import AsyncFileSystem
     from upath.types import JoinablePathLike
@@ -56,7 +56,9 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
     Warning:
         Name conflicts between filesystems will be resolved by priority -
         the first filesystem in the list that contains a file with a given path
-        will be the one accessed.
+        will be the one accessed. Recursive moves refuse shadowed source files
+        to avoid deleting or exposing hidden content. A recursive move across
+        layers also refuses to overwrite a hard-linked local file.
 
     Examples:
         Create from filesystem instances:
@@ -348,7 +350,7 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
         if not path or path == self.root_marker:
             return True
 
-        norm_path = path.lstrip("/")
+        norm_path = self._strip_protocol(path)
 
         # Check if the exact path exists as a directory in any filesystem
         for fs in self.filesystems:
@@ -432,6 +434,162 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
         norm_path = path.lstrip("/")
         await fs._rm(norm_path, recursive=recursive, **kwargs)
 
+    async def _check_copy(
+        self,
+        source: AsyncFileSystem | None,
+        path: str,
+        previous: AsyncFileSystem | None,
+        dst: str,
+        size: int | None,
+    ) -> None:
+        """Check the visible destination. Merged folders have no single source."""
+        target, _ = await self._get_matching_fs(dst)
+        if target is None:
+            raise FileNotFoundError(dst)
+        copied = await target._info(dst)
+        msg = f"Incomplete copy to {dst}"
+        if source is None:
+            if copied["type"] != "directory":
+                raise OSError(msg)
+            return
+        if (
+            target is not (previous or self.filesystems[0])
+            or copied["type"] != "file"
+            or (size is not None and copied.get("size") not in (None, size))
+        ):
+            raise OSError(msg)
+        # A pre-existing file could still have the old bytes at the correct size.
+        if previous is not None:
+            if size is None or copied.get("size") is None:
+                raise OSError(msg)
+            block = 1024 * 1024
+            for start in range(0, size, block):
+                end = min(start + block, size)
+                data = await source._cat_file(path, start=start, end=end)
+                if len(data) != end - start or data != await target._cat_file(
+                    dst, start=start, end=end
+                ):
+                    raise OSError(msg)
+
+    async def _prepare_removal(
+        self, paths: list[str], targets: list[str], maxdepth: int | None
+    ) -> Callable[[], Awaitable[None]]:
+        """Identify the owners before copying. A merged folder has no single owner."""
+        import asyncio
+        import os
+
+        from upathtools.filesystems.base.protocols import SupportsRmdir
+        from upathtools.filesystems.base.wrapper import (
+            _is_inside,
+            _local_file,
+            _parent,
+            _resolve_identity,
+        )
+
+        # A lower folder can be hidden by a file in a higher layer.
+        for parent in {_parent(dst) for dst in targets} - set(targets):
+            while parent:
+                layer, _ = await self._get_matching_fs(parent)
+                if layer is not None and not await layer._isdir(parent):
+                    raise NotADirectoryError(parent)
+                parent = _parent(parent)
+
+        files: dict[str, AsyncFileSystem] = {}
+        folders: dict[str, list[AsyncFileSystem]] = {}
+        sources: dict[tuple[str, Any], set[str]] = {}
+        destinations = set()
+        checks: dict[str, tuple[AsyncFileSystem | None, str, int | None]] = {}
+        for path, dst in zip(paths, targets, strict=True):
+            seen = set()
+            size = None
+            for fs in self.filesystems:
+                try:
+                    info = await fs._info(path)
+                except FileNotFoundError:
+                    continue
+                directory = info["type"] == "directory"
+                if directory and info.get("islink"):
+                    msg = f"Cannot move directory symlink: {path}"
+                    raise OSError(msg)
+                identity = _resolve_identity(fs, path)
+                # A symlink and its target resolve alike but are distinct entries.
+                if identity in seen and (
+                    path not in files or _local_file(fs, path) == _local_file(files[path], path)
+                ):
+                    continue  # two layers sharing the same entry
+                if path in files or (not directory and path in folders):
+                    msg = f"Cannot move shadowed path: {path}"
+                    raise OSError(msg)
+                seen.add(identity)
+                if directory:
+                    # Empty folders cannot disappear implicitly with their last child.
+                    if (
+                        maxdepth is None
+                        and not isinstance(fs, SupportsRmdir)
+                        and not await fs._ls(path)
+                    ):
+                        msg = f"Cannot remove source directory: {path}"
+                        raise OSError(msg)
+                    folders.setdefault(path, []).append(fs)
+                else:
+                    files[path] = fs
+                    size = info.get("size")
+            if not seen:
+                raise FileNotFoundError(path)
+            for kind, storage, place in seen:
+                names = sources.setdefault((kind, storage), set())
+                if place in names:
+                    msg = f"Cannot move aliased source: {path}"
+                    raise OSError(msg)
+                names.add(place)
+
+            target, _ = await self._get_matching_fs(dst)
+            if target is not None and await target._isdir(dst) != (path in folders):
+                raise FileExistsError(dst)
+            destination = _resolve_identity(target or self.filesystems[0], dst)
+            # A write through a hard link could change a source before we copy it.
+            if (
+                target is not None
+                and path in files
+                and destination[0] == "local"
+                and (await asyncio.to_thread(os.stat, destination[2])).st_nlink > 1
+            ):
+                msg = f"Cannot overwrite hard-linked file: {dst}"
+                raise OSError(msg)
+            destinations.add(destination)
+            if path in files or maxdepth is None:  # depth-limited moves keep all folders
+                checks[path] = target, dst, size
+
+        for kind, storage, place in destinations:
+            names = sources.get((kind, storage), set())
+            if place in names or _is_inside(place, names):
+                msg = f"Cannot move {paths[0]} into itself"
+                raise OSError(msg)
+        if len(destinations) != len(targets):
+            msg = "Cannot move onto the same files"
+            raise OSError(msg)
+
+        async def remove() -> None:
+            # Verify the entire copy before removing anything, including empty folders.
+            for path, (previous, dst, size) in checks.items():
+                await self._check_copy(files.get(path), path, previous, dst, size)
+            for path, fs in files.items():
+                await fs._rm_file(path)
+            if maxdepth is not None:
+                return
+            for path, layers in reversed(folders.items()):
+                for fs in layers:
+                    if not await fs._isdir(path):  # implicit folder, gone with its last file
+                        continue
+                    msg = f"Cannot remove source directory: {path}"
+                    if not isinstance(fs, SupportsRmdir) or await fs._ls(path):
+                        raise OSError(msg)
+                    await fs._rmdir(path)
+                    if await fs._isdir(path):
+                        raise OSError(msg)
+
+        return remove
+
     async def _mv(self, path1: str, path2: str, recursive: bool = False, **kwargs: Any) -> None:
         """Move a file or directory, but not into itself."""
         from upathtools.filesystems.base.wrapper import _checked_copy_and_remove, _move_paths
@@ -444,17 +602,16 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
     async def _cp_file(self, path1: str, path2: str, **kwargs: Any) -> None:
         """Copy a file, possibly between filesystems."""
         logger.debug("Copying %s to %s", path1, path2)
+        src_path = self._strip_protocol(path1)
+        dst_path = self._strip_protocol(path2)
         # Find source filesystem
-        src_fs, _src_idx = await self._get_matching_fs(path1, **kwargs)
+        src_fs, _src_idx = await self._get_matching_fs(src_path, **kwargs)
         if src_fs is None:
             raise FileNotFoundError(f"Source file not found: {path1}")
         if src_fs is self:
             raise IsADirectoryError(f"Source is a directory: {path1}")
-        # Normalize paths
-        src_path = path1.lstrip("/")
-        dst_path = path2.lstrip("/")
         # Check if destination exists
-        dst_fs, _dst_idx = await self._get_matching_fs(path2, **kwargs)
+        dst_fs, _dst_idx = await self._get_matching_fs(dst_path, **kwargs)
         # If destination doesn't exist, use first filesystem
         if dst_fs is None:
             if not self.filesystems:
