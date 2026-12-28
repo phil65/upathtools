@@ -9,7 +9,7 @@ from typing import Any
 
 from fsspec.asyn import AsyncFileSystem
 from fsspec.implementations.local import trailing_sep
-from fsspec.spec import AbstractFileSystem
+from fsspec.spec import AbstractBufferedFile, AbstractFileSystem
 from fsspec.utils import other_paths
 
 from upathtools.filesystems.base.file_objects import BufferedWriter
@@ -23,6 +23,22 @@ class BufferedWriteFileSystem(AsyncFileSystem):
     drops what is written to it without one.
     """
 
+    def _read_size(self, path: str, block_size: int | None) -> tuple[int, bytes | None]:
+        """Get the byte length and, if already read, the file contents."""
+        size = self.size(path)
+        if block_size in (None, "default"):
+            block_size = AbstractBufferedFile.DEFAULT_BLOCK_SIZE
+        # A section's size can exclude its heading, a model's can count fields, etc.
+        # For large files verify EOF with a range spanning the reported end.
+        if (
+            size is not None
+            and size > block_size
+            and len(self.cat_file(path, start=size - 1, end=size + 1)) == 1
+        ):
+            return size, None
+        data = self.cat_file(path)
+        return len(data), data
+
     def _open(
         self,
         path: str,
@@ -35,6 +51,17 @@ class BufferedWriteFileSystem(AsyncFileSystem):
         default = super()._open
         # A second base class (s3fs, LocalFileSystem) can bring its own file objects
         has_own = getattr(default, "__func__", None) is not AbstractFileSystem._open
+        if not has_own and mode == "rb" and kwargs.get("size") is None:
+            kwargs["size"], data = self._read_size(path, block_size)
+            # Seed fsspec's cache unless the caller configured their own.
+            if (
+                data is not None
+                and not cache_options
+                and "cache_type" not in kwargs
+                and "trim" not in kwargs
+            ):
+                kwargs["cache_type"] = "all"
+                cache_options = {"data": data}
         if has_own or mode not in ("wb", "ab", "xb"):
             return default(
                 path,
