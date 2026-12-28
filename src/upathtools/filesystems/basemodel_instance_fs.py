@@ -83,119 +83,61 @@ class BaseModelInstanceFileSystem(
         path = self._strip_protocol(path).strip("/")
 
         try:
-            current_obj, field_name = _get_nested_value_at_path(self.instance, path)
+            objects = _get_objects_on_path(self.instance, path)
         except FileNotFoundError:
             return []
 
-        if field_name:
-            # Listing a specific field value
-            if not hasattr(current_obj, field_name):
-                return []
-
-            field_value = getattr(current_obj, field_name)
-
-            if _is_basemodel_instance(field_value):
-                # BaseModel instance - show its fields
-                items = list(type(field_value).model_fields.keys())
-                items.extend(["__json__", "__dict__", "__schema__"])
-            elif _is_list_like(field_value):
-                # List-like - show indices
-                items = [str(i) for i in range(len(field_value))]
-                items.extend(["__json__", "__length__", "__type__"])
-            elif _is_dict_like(field_value):
-                # Dict-like - show keys
-                items = list(field_value.keys())
-                items.extend(["__json__", "__keys__", "__values__"])
-            else:
-                # Primitive value - show special paths
-                items = ["__value__", "__type__", "__str__", "__repr__"]
-        # Listing model root - show all fields plus special paths
-        elif _is_basemodel_instance(current_obj):
-            items = list(type(current_obj).model_fields.keys())
-            items.extend(["__json__", "__dict__", "__schema__", "__model_dump__"])
-        elif _is_list_like(current_obj):
-            items = [str(i) for i in range(len(current_obj))]
-            items.extend(["__json__", "__length__", "__type__"])
-        elif _is_dict_like(current_obj):
-            items = list(current_obj.keys())
-            items.extend(["__json__", "__keys__", "__values__"])
-        else:
-            items = ["__value__", "__type__", "__str__", "__repr__"]
+        obj = objects[-1]
+        children: list[tuple[str, Any]] = []
+        kind: Literal["field", "item", "key"] = "field"
+        if _is_basemodel_instance(obj):
+            children = [(name, getattr(obj, name)) for name in type(obj).model_fields]
+            special = ["__json__", "__dict__", "__schema__"]
+            if not path:
+                special.append("__model_dump__")
+        elif _is_list_like(obj):
+            kind = "item"
+            children = [(str(i), value) for i, value in enumerate(obj)]
+            special = ["__json__", "__length__", "__type__"]
+        elif _is_dict_like(obj):
+            kind = "key"
+            children = [(str(key), value) for key, value in obj.items()]
+            special = ["__json__", "__keys__", "__values__"]
+        else:  # Primitive value
+            special = ["__value__", "__type__", "__str__", "__repr__"]
 
         if not detail:
-            return items
+            return self._with_parent(path, [name for name, _ in children] + special)
 
         result = []
-        for item in items:
-            if item.startswith("__"):
-                desc = f"Special path for {item[2:-2]} information"
-                info = BaseModelInstanceInfo(
-                    name=item, type="file", entry_kind="special", size=0, description=desc
-                )
-                result.append(info)
-            # It's a field or item
-            elif _is_basemodel_instance(current_obj):
-                field_value = getattr(current_obj, item)
-                is_navigable = (
-                    _is_basemodel_instance(field_value)
-                    or _is_list_like(field_value)
-                    or _is_dict_like(field_value)
-                )
-                result.append(
-                    BaseModelInstanceInfo(
-                        name=item,
-                        type="directory" if is_navigable else "file",
-                        entry_kind="field",
-                        value_type=type(field_value).__name__,
-                        value=str(field_value)[:100] + "..."
-                        if len(str(field_value)) > 100  # noqa: PLR2004
-                        else str(field_value),
-                        is_nested=_is_basemodel_instance(field_value),
-                        is_collection=_is_list_like(field_value) or _is_dict_like(field_value),
-                    )
-                )
-            elif _is_list_like(current_obj):
-                idx = int(item)
-                item_value = current_obj[idx]
-                is_navigable = (
-                    _is_basemodel_instance(item_value)
-                    or _is_list_like(item_value)
-                    or _is_dict_like(item_value)
-                )
-                result.append(
-                    BaseModelInstanceInfo(
-                        name=item,
-                        type="directory" if is_navigable else "file",
-                        entry_kind="item",
-                        index=idx,
-                        value_type=type(item_value).__name__,
-                        value=str(item_value)[:100] + "..."
-                        if len(str(item_value)) > 100  # noqa: PLR2004
-                        else str(item_value),
-                        is_nested=_is_basemodel_instance(item_value),
-                    )
-                )
-            elif _is_dict_like(current_obj):
-                dict_value = current_obj[item]
-                is_navigable = (
-                    _is_basemodel_instance(dict_value)
-                    or _is_list_like(dict_value)
-                    or _is_dict_like(dict_value)
-                )
-                result.append(
-                    BaseModelInstanceInfo(
-                        name=item,
-                        type="directory" if is_navigable else "file",
-                        entry_kind="key",
-                        value_type=type(dict_value).__name__,
-                        value=str(dict_value)[:100] + "..."
-                        if len(str(dict_value)) > 100  # noqa: PLR2004
-                        else str(dict_value),
-                        is_nested=_is_basemodel_instance(dict_value),
-                    )
-                )
-
-        return result
+        for index, (name, value) in enumerate(children):
+            # An object inside of itself can be opened, but find() would never end
+            is_dir = _is_navigable(value) and not any(value is parent for parent in objects)
+            text = str(value)
+            info = BaseModelInstanceInfo(
+                name=name,
+                type="directory" if is_dir else "file",
+                entry_kind=kind,
+                value_type=type(value).__name__,
+                value=f"{text[:100]}..." if len(text) > 100 else text,  # noqa: PLR2004
+                is_nested=_is_basemodel_instance(value),
+            )
+            if kind == "field":
+                info["is_collection"] = _is_list_like(value) or _is_dict_like(value)
+            elif kind == "item":
+                info["index"] = index
+            result.append(info)
+        result.extend(
+            BaseModelInstanceInfo(
+                name=name,
+                type="file",
+                entry_kind="special",
+                size=0,
+                description=f"Special path for {name[2:-2]} information",
+            )
+            for name in special
+        )
+        return self._with_parent(path, result)
 
     async def _isdir(self, path: str) -> bool:
         """Check if path is a directory (BaseModel instance, list, or dict)."""
@@ -206,27 +148,9 @@ class BaseModelInstanceFileSystem(
             return True
 
         try:
-            current_obj, field_name = _get_nested_value_at_path(self.instance, path)
+            return _is_navigable(_get_objects_on_path(self.instance, path)[-1])
         except FileNotFoundError:
             return False
-
-        if field_name:
-            # Check if the field value is navigable
-            if not hasattr(current_obj, field_name):
-                return False
-            field_value = getattr(current_obj, field_name)
-            return (
-                _is_basemodel_instance(field_value)
-                or _is_list_like(field_value)
-                or _is_dict_like(field_value)
-            )
-
-        # current_obj itself - check if it's navigable
-        return (
-            _is_basemodel_instance(current_obj)
-            or _is_list_like(current_obj)
-            or _is_dict_like(current_obj)
-        )
 
     async def _cat_file(
         self, path: str, start: int | None = None, end: int | None = None, **kwargs: Any
@@ -253,11 +177,9 @@ class BaseModelInstanceFileSystem(
             field_path = "/".join(parts[:-1])
 
             try:
-                current_obj, field_name = _get_nested_value_at_path(self.instance, field_path)
+                target_obj = _get_objects_on_path(self.instance, field_path)[-1]
             except FileNotFoundError:
                 raise FileNotFoundError(f"Path {field_path} not found") from None
-
-            target_obj = getattr(current_obj, field_name) if field_name else current_obj
 
             match special_path:
                 case "__json__":
@@ -319,33 +241,9 @@ class BaseModelInstanceFileSystem(
 
         # Regular field/item path
         try:
-            current_obj, field_name = _get_nested_value_at_path(self.instance, path)
+            field_value = _get_objects_on_path(self.instance, path)[-1]
         except FileNotFoundError:
             raise FileNotFoundError(f"Path {path} not found") from None
-
-        if not field_name:
-            # Return the object itself
-            if _is_basemodel_instance(current_obj):
-                return current_obj.model_dump_json(indent=2).encode()
-            return json.dumps(current_obj, indent=2, default=str).encode()
-
-        # Get the field value
-        if _is_basemodel_instance(current_obj):
-            if not hasattr(current_obj, field_name):
-                raise FileNotFoundError(f"Field {field_name} not found")
-            field_value = getattr(current_obj, field_name)
-        elif _is_list_like(current_obj):
-            try:
-                idx = int(field_name)
-                field_value = current_obj[idx]
-            except (ValueError, IndexError) as exc:
-                raise FileNotFoundError(f"Invalid index {field_name}") from exc
-        elif _is_dict_like(current_obj):
-            if field_name not in current_obj:
-                raise FileNotFoundError(f"Key {field_name} not found")
-            field_value = current_obj[field_name]
-        else:
-            raise FileNotFoundError(f"Cannot access {field_name} on {type(current_obj)}")
 
         # Return the field value
         if _is_basemodel_instance(field_value):
@@ -372,57 +270,20 @@ class BaseModelInstanceFileSystem(
                 else str(self.instance),
             )
 
+        parent, _, name = path.rpartition("/")
+        if name.startswith("__") and name.endswith("__"):  # listed with the other entries
+            for info in await self._ls(parent):
+                if info["name"] == path:
+                    return info
+
         try:
-            current_obj, field_name = _get_nested_value_at_path(self.instance, path)
+            field_value = _get_objects_on_path(self.instance, path)[-1]
         except FileNotFoundError as exc:
             raise FileNotFoundError(f"Path {path} not found") from exc
 
-        if not field_name:
-            # Nested object info
-            is_navigable = (
-                _is_basemodel_instance(current_obj)
-                or _is_list_like(current_obj)
-                or _is_dict_like(current_obj)
-            )
-            return BaseModelInstanceInfo(
-                name=type(current_obj).__name__,
-                type="directory" if is_navigable else "file",
-                entry_kind="nested_object",
-                class_name=f"{type(current_obj).__module__}.{type(current_obj).__name__}",
-                is_basemodel=_is_basemodel_instance(current_obj),
-                is_collection=_is_list_like(current_obj) or _is_dict_like(current_obj),
-                size=len(current_obj) if hasattr(current_obj, "__len__") else None,
-                data=str(current_obj)[:200] + "..."
-                if len(str(current_obj)) > 200  # noqa: PLR2004
-                else str(current_obj),
-            )
-
-        # Field/item value info
-        if _is_basemodel_instance(current_obj):
-            if not hasattr(current_obj, field_name):
-                raise FileNotFoundError(f"Field {field_name} not found")
-            field_value = getattr(current_obj, field_name)
-        elif _is_list_like(current_obj):
-            try:
-                idx = int(field_name)
-                field_value = current_obj[idx]
-            except (ValueError, IndexError) as exc:
-                raise FileNotFoundError(f"Invalid index {field_name}") from exc
-        elif _is_dict_like(current_obj):
-            if field_name not in current_obj:
-                raise FileNotFoundError(f"Key {field_name} not found")
-            field_value = current_obj[field_name]
-        else:
-            raise FileNotFoundError(f"Cannot access {field_name} on {type(current_obj)}")
-
-        is_navigable = (
-            _is_basemodel_instance(field_value)
-            or _is_list_like(field_value)
-            or _is_dict_like(field_value)
-        )
         return BaseModelInstanceInfo(
-            name=field_name,
-            type="directory" if is_navigable else "file",
+            name=path,
+            type="directory" if _is_navigable(field_value) else "file",
             entry_kind="value",
             value_type=type(field_value).__name__,
             value=str(field_value)[:200] + "..."
@@ -449,35 +310,35 @@ def _is_dict_like(obj: Any) -> bool:
     return isinstance(obj, dict)
 
 
-def _get_nested_value_at_path(instance: BaseModel, path: str) -> tuple[Any, str]:
-    """Get the object and field name at a given path."""
-    if not path:
-        return instance, ""
+def _get_child(obj: Any, name: str) -> Any:
+    """Get a field, item or value by its name in a path."""
+    if _is_dict_like(obj):
+        if name in obj:
+            return obj[name]
+        # Keys that are no strings are listed by their text
+        for key, value in obj.items():
+            if str(key) == name:
+                return value
+    elif _is_list_like(obj):
+        if name.isdecimal() and int(name) < len(obj):
+            return list(obj)[int(name)]
+    elif _is_basemodel_instance(obj) and hasattr(obj, name):
+        return getattr(obj, name)
+    msg = f"{name} not found in {type(obj).__name__}"
+    raise FileNotFoundError(msg)
 
-    parts = path.strip("/").split("/")
-    current_obj = instance
 
-    for i, part in enumerate(parts[:-1]):
-        if part.startswith("__") and part.endswith("__"):
-            # Skip special paths like __json__, __dict__
-            continue
+def _is_navigable(obj: Any) -> bool:
+    """Check if object has fields, items or keys."""
+    return _is_basemodel_instance(obj) or _is_list_like(obj) or _is_dict_like(obj)
 
-        if not hasattr(current_obj, part):
-            raise FileNotFoundError(f"Field {part} not found in {type(current_obj).__name__}")
 
-        current_obj = getattr(current_obj, part)
-
-        # Handle list/dict access with numeric indices
-        if isinstance(current_obj, (list, tuple)) and i + 1 < len(parts) - 1:
-            next_part = parts[i + 1]
-            if next_part.isdigit():
-                idx = int(next_part)
-                if idx >= len(current_obj):
-                    raise FileNotFoundError(f"Index {idx} out of range for {part}")
-                current_obj = current_obj[idx]
-                parts.pop(i + 1)  # Remove the index from parts
-
-    return current_obj, parts[-1] if parts else ""
+def _get_objects_on_path(instance: BaseModel, path: str) -> list[Any]:
+    """Get the objects that a path leads through, from the instance to the one at the path."""
+    objects: list[Any] = [instance]
+    for part in path.split("/") if path else ():
+        objects.append(_get_child(objects[-1], part))
+    return objects
 
 
 if __name__ == "__main__":

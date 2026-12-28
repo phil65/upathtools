@@ -84,7 +84,7 @@ from upathtools.filesystems import DistributionFileSystem
 fs = DistributionFileSystem()
 
 distributions = fs.ls("/", detail=False)  # ['fsspec', 'rich', ...]
-modules = fs.ls("fsspec", detail=False)  # ['_version', 'archive', 'asyn', ...]
+modules = fs.ls("fsspec", detail=False)  # ['fsspec/_version', 'fsspec/archive', ...]
 source = fs.cat_file("fsspec/core")
 ```
 
@@ -116,6 +116,7 @@ fs = MarkdownFileSystem("README.md")
 
 # Headers become paths; sub-headers are nested below their parent header
 sections = fs.ls("/", detail=False)  # with a "# Guide" H1: ['Guide']
+subsections = fs.ls("Guide", detail=False)  # full paths: ['Guide/Introduction', ...]
 intro = fs.cat_file("Guide/Introduction")  # the "## Introduction" section, as bytes
 ```
 

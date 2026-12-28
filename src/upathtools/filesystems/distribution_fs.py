@@ -17,7 +17,8 @@ class DistributionInfo(TypedDict, total=False):
     """Info dict for distribution paths."""
 
     name: Required[str]
-    type: Required[Literal["directory", "package", "module"]]
+    type: Required[Literal["directory", "file"]]
+    entry_kind: Literal["package", "module"]
     size: int
     mtime: float | None
     doc: str | None
@@ -28,7 +29,8 @@ def _get_info(name: str, entry: ModuleEntry) -> DistributionInfo:
     """Create the info dict for a module."""
     return DistributionInfo(
         name=name,
-        type="package" if entry.is_package else "module",
+        type="directory" if entry.is_package else "file",
+        entry_kind="package" if entry.is_package else "module",
         size=0 if entry.is_package else 1,
         mtime=entry.mtime,
         doc=entry.doc,
@@ -45,7 +47,8 @@ def _list_packages(detail: bool) -> list[DistributionInfo] | list[str]:
     return [
         DistributionInfo(
             name=pkg.metadata["Name"],
-            type="package",
+            type="directory",
+            entry_kind="package",
             size=0,
             version=pkg.version,
             mtime=None,
@@ -92,7 +95,7 @@ class DistributionFileSystem(BaseAsyncFileSystem[DistributionPath, DistributionI
     async def _isdir(self, path: str) -> bool:
         """Is this entry directory-like?"""
         try:
-            return (await self._info(path))["type"] in ("directory", "package")
+            return (await self._info(path))["type"] == "directory"
         except OSError:
             return False
 
@@ -115,8 +118,9 @@ class DistributionFileSystem(BaseAsyncFileSystem[DistributionPath, DistributionI
 
         submodules = find_module(norm_path.replace("/", ".")).submodules()
         if not detail:
-            return [name for name, _ in submodules]
-        return [_get_info(name, entry) for name, entry in submodules]
+            return self._with_parent(norm_path, [name for name, _ in submodules])
+        entries = [_get_info(name, entry) for name, entry in submodules]
+        return self._with_parent(norm_path, entries)
 
     async def _info(self, path: str, **kwargs: Any) -> DistributionInfo:
         """Get info about a path."""
@@ -126,7 +130,7 @@ class DistributionFileSystem(BaseAsyncFileSystem[DistributionPath, DistributionI
             return DistributionInfo(name="", type="directory", size=0)
 
         entry = find_module(norm_path.replace("/", "."))
-        return _get_info(entry.name.rsplit(".", 1)[-1], entry)
+        return _get_info(norm_path, entry)
 
     async def _cat_file(
         self, path: str, start: int | None = None, end: int | None = None, **kwargs: Any

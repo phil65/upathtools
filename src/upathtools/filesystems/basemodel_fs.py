@@ -185,8 +185,9 @@ class BaseModelFileSystem(BaseAsyncFileSystem[BaseModelPath, BaseModelInfo]):
             items.extend(["__schema__", "__fields_info__", "__model_config__"])
 
         if not detail:
-            return items
+            return self._with_parent(path, items)
 
+        ancestors = self._models_on_path(path)
         result = []
         for item in items:
             if item.startswith("__"):
@@ -200,12 +201,14 @@ class BaseModelFileSystem(BaseAsyncFileSystem[BaseModelPath, BaseModelInfo]):
                 # It's a field
                 field_info = current_model.model_fields[item]
                 field_type = field_info.annotation
-                is_nested = _nested_model(field_type) is not None
+                nested = _nested_model(field_type)
+                is_nested = nested is not None
 
                 result.append(
                     BaseModelInfo(
                         name=item,
-                        type="directory" if is_nested else "file",
+                        # A model inside of itself can be opened, but find() would never end
+                        type="directory" if is_nested and nested not in ancestors else "file",
                         entry_kind="field",
                         field_type=str(field_type),
                         required=field_info.is_required(),
@@ -216,7 +219,17 @@ class BaseModelFileSystem(BaseAsyncFileSystem[BaseModelPath, BaseModelInfo]):
                     )
                 )
 
-        return result
+        return self._with_parent(path, result)
+
+    def _models_on_path(self, path: str) -> list[type[BaseModel]]:
+        """The models that a path leads through, starting with the root model."""
+        models = [self.model_class]
+        for part in path.split("/"):
+            field = models[-1].model_fields.get(part)
+            if field is None or (nested := _nested_model(field.annotation)) is None:
+                break
+            models.append(nested)
+        return models
 
     async def _cat_file(
         self, path: str, start: int | None = None, end: int | None = None, **kwargs: Any
@@ -392,6 +405,12 @@ class BaseModelFileSystem(BaseAsyncFileSystem[BaseModelPath, BaseModelInfo]):
                 size=len(self.model_class.model_fields),
             )
 
+        parent, _, name = path.rpartition("/")
+        if name.startswith("__") and name.endswith("__"):  # listed with the other entries
+            for info in await self._ls(parent):
+                if info["name"] == path:
+                    return info
+
         try:
             current_model, field_name = self._get_nested_model_at_path(path)
         except FileNotFoundError as exc:
@@ -401,7 +420,7 @@ class BaseModelFileSystem(BaseAsyncFileSystem[BaseModelPath, BaseModelInfo]):
         if not field_name:
             # Nested model info
             return BaseModelInfo(
-                name=current_model.__name__,
+                name=path,
                 type="directory",
                 entry_kind="nested_model",
                 module=current_model.__module__,
@@ -422,7 +441,7 @@ class BaseModelFileSystem(BaseAsyncFileSystem[BaseModelPath, BaseModelInfo]):
         is_nested = _nested_model(field_type) is not None
 
         return BaseModelInfo(
-            name=field_name,
+            name=path,
             type="directory" if is_nested else "file",
             entry_kind="field",
             annotation=str(field_info.annotation),
