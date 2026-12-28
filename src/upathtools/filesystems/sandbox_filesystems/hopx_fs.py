@@ -6,7 +6,8 @@ import os
 from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
 from upathtools.async_helpers import sync_wrapper
-from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
+from upathtools.filesystems.base import BaseUPath, FileInfo
+from upathtools.filesystems.sandbox_filesystems._base import SandboxFS
 from upathtools.filesystems.sandbox_filesystems._session_lock import SessionLock
 
 
@@ -33,7 +34,7 @@ class HopXPath(BaseUPath[HopXInfo]):
     __slots__ = ()
 
 
-class HopXFS(BaseAsyncFileSystem[HopXPath, HopXInfo]):
+class HopXFS(SandboxFS[HopXPath, HopXInfo]):
     """Async filesystem for HopX sandbox environments.
 
     This filesystem provides access to files within a HopX sandbox environment,

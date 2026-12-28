@@ -9,7 +9,8 @@ import tempfile
 from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
 from upathtools.async_helpers import sync_wrapper
-from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo, GrepMatch
+from upathtools.filesystems.base import BaseUPath, FileInfo, GrepMatch
+from upathtools.filesystems.sandbox_filesystems._base import SandboxFS
 from upathtools.filesystems.sandbox_filesystems._session_lock import SessionLock
 from upathtools.filesystems.sandbox_filesystems._shell_search import (
     build_find_script,
@@ -42,7 +43,7 @@ class BeamPath(BaseUPath[BeamInfo]):
     __slots__ = ()
 
 
-class BeamFS(BaseAsyncFileSystem[BeamPath, BeamInfo]):
+class BeamFS(SandboxFS[BeamPath, BeamInfo]):
     """Async filesystem for Beam sandbox environments.
 
     This filesystem provides access to files within a Beam sandbox environment,

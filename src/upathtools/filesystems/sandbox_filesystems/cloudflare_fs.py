@@ -13,7 +13,8 @@ import shlex
 from typing import Any, Literal, Required, overload
 
 from upathtools.async_helpers import sync_wrapper
-from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
+from upathtools.filesystems.base import BaseUPath, FileInfo
+from upathtools.filesystems.sandbox_filesystems._base import SandboxFS
 
 
 logger = logging.getLogger(__name__)
@@ -37,7 +38,7 @@ class CloudflarePath(BaseUPath[CloudflareInfo]):
     __slots__ = ()
 
 
-class CloudflareFS(BaseAsyncFileSystem[CloudflarePath, CloudflareInfo]):
+class CloudflareFS(SandboxFS[CloudflarePath, CloudflareInfo]):
     """Async filesystem for Cloudflare Sandbox environments.
 
     This filesystem provides access to files within a Cloudflare Sandbox,

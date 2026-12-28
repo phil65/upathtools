@@ -7,7 +7,8 @@ import os
 from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
 from upathtools.async_helpers import sync_wrapper
-from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
+from upathtools.filesystems.base import BaseUPath, FileInfo
+from upathtools.filesystems.sandbox_filesystems._base import SandboxFS
 from upathtools.filesystems.sandbox_filesystems._session_lock import SessionLock
 
 
@@ -86,7 +87,7 @@ def _translate_errors(path: str, operation: str) -> Generator[None]:
         raise OSError(f"Failed to {operation} {path}: {exc}") from exc
 
 
-class VercelFS(BaseAsyncFileSystem[VercelPath, VercelInfo]):
+class VercelFS(SandboxFS[VercelPath, VercelInfo]):
     """Async filesystem for Vercel sandbox environments.
 
     This filesystem provides access to files within a Vercel sandbox environment,
