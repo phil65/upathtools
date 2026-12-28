@@ -446,9 +446,9 @@ class UnionFileSystem(BaseAsyncFileSystem[UnionPath, UnionInfo]):
             await fs1._cp_file(inner_path1, inner_path2, **kwargs)
             return
 
-        # Cross-filesystem copy via streaming
-        content = await fs1._cat_file(inner_path1)
-        await fs2._pipe_file(inner_path2, content)
+        from upathtools.filesystems.base.wrapper import _copy_between_filesystems
+
+        await _copy_between_filesystems(fs1, inner_path1, fs2, inner_path2)
 
     async def _get_file(self, rpath: str, lpath: str, **kwargs: Any) -> None:
         """Download a file."""

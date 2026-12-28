@@ -33,9 +33,9 @@ SOURCE = ["m/a/sub/y.txt", "m/a/x.txt"]
 @pytest.mark.parametrize(
     ("source", "target", "error"),
     [
-        ("m/a", "disk/new", FileNotFoundError),  # the directory doesn't exist
+        ("m/a", "disk/blocked", FileExistsError),
         ("m/a/x.txt", "disk/new/x.txt", FileNotFoundError),
-        ("m/a", "disk/partly", FileNotFoundError),  # one of its subdirectories doesn't
+        ("m/a", "disk/partly", FileExistsError),  # a file blocks a subdirectory
         ("m/a", "m/a/new", OSError),
         ("m/a", "m/a", None),
         ("m/a", "m", None),
@@ -45,7 +45,9 @@ SOURCE = ["m/a/sub/y.txt", "m/a/x.txt"]
 async def test_failed_recursive_move_keeps_the_source(
     union, tmp_path, source: str, target: str, error: type[OSError] | None, options: dict[str, Any]
 ) -> None:
+    (tmp_path / "blocked").touch()
     (tmp_path / "partly/a").mkdir(parents=True)
+    (tmp_path / "partly/a/sub").touch()
     fs = WrapperFileSystem(union, asynchronous=True)
     with pytest.raises(error) if error else nullcontext():
         await fs._mv(source, target, recursive=True, **options)
@@ -62,6 +64,7 @@ async def test_failed_recursive_move_keeps_the_source(
         ("m/a/", "n/there", ["n/there/sub/y.txt", "n/there/x.txt"]),
         ("m/a/*", "n/there", ["n/there/sub/y.txt", "n/there/x.txt"]),
         ("m/a", "disk/there", ["disk/there/a/sub/y.txt", "disk/there/a/x.txt"]),
+        ("m/a", "disk/new", ["disk/new/sub/y.txt", "disk/new/x.txt"]),
     ],
 )
 async def test_recursive_move(union, tmp_path, source: str, target: str, moved: list[str]) -> None:
@@ -71,6 +74,78 @@ async def test_recursive_move(union, tmp_path, source: str, target: str, moved: 
     found = [path for mount in ("m", "n", "disk") for path in await union._find(mount)]
     assert sorted(found) == moved
     assert sorted((await union._cat(moved)).values()) == [b"1", b"2"]
+
+
+def test_move_empty_directory_between_mounts() -> None:
+    source, target = IsolatedMemoryFileSystem(), IsolatedMemoryFileSystem()
+    source.makedirs("/empty")
+    fs = UnionFileSystem({"a": source, "b": target})
+    fs.mv("a/empty", "b/moved", recursive=True)
+    assert target.isdir("/moved")
+    assert not source.exists("/empty")
+
+
+@pytest.mark.parametrize("fs_class", [FlatUnionFileSystem, OverlayFileSystem])
+async def test_copy_directory_from_another_layer(fs_class) -> None:
+    source, target = IsolatedMemoryFileSystem(), IsolatedMemoryFileSystem()
+    source.makedirs("/src/sub/empty")
+    source.pipe_file("/src/sub/file", b"data")
+    fs = fs_class([target, source], asynchronous=True)
+    await fs._copy("/src", "/dst", recursive=True)
+    assert target.cat_file("/dst/sub/file") == b"data"
+    assert target.isdir("/dst/sub/empty")
+    assert source.isdir("/src/sub/empty")
+
+
+@pytest.mark.parametrize("implicit", [True, False])
+async def test_move_keeps_empty_directory_when_it_cannot_be_created(implicit) -> None:
+    class FilesOnly(IsolatedMemoryFileSystem):
+        def makedirs(self, path, exist_ok=False):
+            if not implicit:
+                raise FileNotFoundError(path)
+
+    source, target = IsolatedMemoryFileSystem(), FilesOnly()
+    source.makedirs("/empty")
+    fs = UnionFileSystem({"a": source, "b": target}, asynchronous=True)
+    with pytest.raises(OSError, match="Cannot create"):
+        await fs._mv("a/empty", "b/moved", recursive=True)
+    assert source.isdir("/empty")
+    assert not target.exists("/moved")
+
+    if implicit:  # a file can still create its parent
+        source.pipe_file("/full/file", b"data")
+        await fs._mv("a/full", "b/full", recursive=True)
+        assert target.cat_file("/full/file") == b"data"
+
+
+async def test_failed_cross_mount_write_keeps_the_source(union, monkeypatch) -> None:
+    target = union.filesystems["n"]
+    write = target._pipe_file
+
+    async def fail_one(path, data):
+        if path.endswith("/x.txt"):
+            raise PermissionError(path)
+        await write(path, data)
+
+    monkeypatch.setattr(target, "_pipe_file", fail_one)
+    with pytest.raises(PermissionError):
+        await union._mv("m/a", "n/b", recursive=True, on_error="ignore")
+    assert await union._cat_file("n/b/sub/y.txt") == b"2"
+    assert sorted(await union._find("m")) == SOURCE
+
+
+async def test_cross_mount_copy_refuses_directory_symlinks() -> None:
+    class WithLink(IsolatedMemoryFileSystem):
+        def info(self, path, **kwargs):
+            return super().info(path, **kwargs) | {"islink": path.endswith("/link")}
+
+    source, target = WithLink(), IsolatedMemoryFileSystem()
+    source.makedirs("/src/link")
+    fs = UnionFileSystem({"a": source, "b": target}, asynchronous=True)
+    with pytest.raises(OSError, match="directory symlink"):
+        await fs._mv("a/src", "b/dst", recursive=True)
+    assert source.isdir("/src/link")
+    assert not target.exists("/dst/link")
 
 
 async def test_move_with_maxdepth_keeps_what_is_deeper(union) -> None:
@@ -90,13 +165,14 @@ async def test_move_with_maxdepth_keeps_what_is_deeper(union) -> None:
         ("m/a", "n/b", False, IsADirectoryError),
         ("m/a/*", "m/a/sub", True, OSError),
         ("m/*", "m/new", True, OSError),
-        ("m/*", "disk/new", True, FileNotFoundError),
+        ("m/*", "disk/blocked", True, OSError),
     ],
 )
 async def test_failed_move_keeps_the_source(
     union, source: str, target: str, recursive: bool, error: type[OSError] | None
 ) -> None:
     await union._pipe_file("m/new/z", b"3")
+    await union._pipe_file("disk/blocked", b"existing")
     fs = WrapperFileSystem(union, asynchronous=True)
     with pytest.raises(error) if error else nullcontext():
         await fs._mv(source, target, recursive=recursive)

@@ -465,9 +465,9 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
             # Same filesystem
             await src_fs._cp_file(src_path, dst_path, **kwargs)
         else:
-            # Different filesystems - copy via stream
-            content = await src_fs._cat_file(src_path)
-            await dst_fs._pipe_file(dst_path, content)
+            from upathtools.filesystems.base.wrapper import _copy_between_filesystems
+
+            await _copy_between_filesystems(src_fs, src_path, dst_fs, dst_path)
 
 
 def create_flat_union_path(paths: Sequence[JoinablePathLike]) -> UPath:
