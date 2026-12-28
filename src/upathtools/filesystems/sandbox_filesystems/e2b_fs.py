@@ -7,7 +7,8 @@ import os
 from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
 from upathtools.async_helpers import sync_wrapper
-from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo, GrepMatch
+from upathtools.filesystems.base import BaseUPath, FileInfo, GrepMatch
+from upathtools.filesystems.sandbox_filesystems._base import SandboxFS
 from upathtools.filesystems.sandbox_filesystems._session_lock import SessionLock
 from upathtools.filesystems.sandbox_filesystems._shell_search import (
     build_grep_script,
@@ -69,7 +70,7 @@ class E2BPath(BaseUPath[E2BInfo]):
     __slots__ = ()
 
 
-class E2BFS(BaseAsyncFileSystem[E2BPath, E2BInfo]):
+class E2BFS(SandboxFS[E2BPath, E2BInfo]):
     """Async filesystem for E2B sandbox environments.
 
     This filesystem provides access to files within an E2B sandbox environment,

@@ -12,7 +12,8 @@ from typing import TYPE_CHECKING, Any, Literal, Required, overload
 import uuid
 
 from upathtools.async_helpers import sync_wrapper
-from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
+from upathtools.filesystems.base import BaseUPath, FileInfo
+from upathtools.filesystems.sandbox_filesystems._base import SandboxFS
 from upathtools.filesystems.sandbox_filesystems._session_lock import SessionLock
 
 
@@ -94,7 +95,7 @@ class MicrosandboxPath(BaseUPath[MicrosandboxInfo]):
     __slots__ = ()
 
 
-class MicrosandboxFS(BaseAsyncFileSystem[MicrosandboxPath, MicrosandboxInfo]):
+class MicrosandboxFS(SandboxFS[MicrosandboxPath, MicrosandboxInfo]):
     """Async filesystem for Microsandbox microVMs.
 
     Operates on an existing sandbox (e.g. one owned by an execution environment) or

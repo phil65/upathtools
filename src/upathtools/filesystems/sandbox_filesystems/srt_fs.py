@@ -19,7 +19,8 @@ import tempfile
 from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
 from upathtools.async_helpers import sync_wrapper
-from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
+from upathtools.filesystems.base import BaseUPath, FileInfo
+from upathtools.filesystems.sandbox_filesystems._base import SandboxFS
 
 
 if TYPE_CHECKING:
@@ -99,7 +100,7 @@ class SRTPath(BaseUPath["SRTInfo"]):
     __slots__ = ()
 
 
-class SRTFS(BaseAsyncFileSystem[SRTPath, SRTInfo]):
+class SRTFS(SandboxFS[SRTPath, SRTInfo]):
     """Async filesystem for SRT (Sandbox Runtime) environments.
 
     This filesystem provides sandboxed access to files using Anthropic's

@@ -9,6 +9,7 @@ from upath.extensions import ProxyUPath
 from upathtools.filesystems.base.baseupath import (
     encode_text,
     ensure_different_files,
+    make_directory,
     resolve_target,
 )
 from upathtools.filesystems.base.protocols import SupportsRmdir
@@ -102,7 +103,7 @@ class AsyncUPath(ProxyUPath):
     ) -> None:
         """Asynchronously create directory."""
         fs = await self.afs()
-        await fs._makedirs(self.path, exist_ok=exist_ok)
+        await make_directory(fs, self.path, parents=parents, exist_ok=exist_ok)
 
     async def atouch(self, exist_ok: bool = True) -> None:
         """Asynchronously create empty file or update timestamp."""

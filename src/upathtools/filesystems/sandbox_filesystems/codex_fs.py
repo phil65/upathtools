@@ -6,7 +6,8 @@ import logging
 from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
 from upathtools.async_helpers import sync_wrapper
-from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
+from upathtools.filesystems.base import BaseUPath, FileInfo
+from upathtools.filesystems.sandbox_filesystems._base import SandboxFS
 from upathtools.filesystems.sandbox_filesystems._session_lock import SessionLock
 
 
@@ -36,7 +37,7 @@ class CodexPath(BaseUPath[CodexInfo]):
     __slots__ = ()
 
 
-class CodexFS(BaseAsyncFileSystem[CodexPath, CodexInfo]):
+class CodexFS(SandboxFS[CodexPath, CodexInfo]):
     """Async filesystem for Codex CLI sandbox environments.
 
     This filesystem provides access to files within a Codex CLI sandbox,

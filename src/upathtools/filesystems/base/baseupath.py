@@ -87,6 +87,16 @@ def resolve_target(source: UPath, target: JoinablePathLike) -> UPath:
     return source.with_segments(target)
 
 
+async def make_directory(fs: AsyncFileSystem, path: str, *, parents: bool, exist_ok: bool) -> None:
+    """Respect parents=False on sandboxes whose mkdir can create missing parents."""
+    from upathtools.filesystems.sandbox_filesystems._base import SandboxFS
+
+    if not parents and isinstance(fs, SandboxFS):
+        await fs._makedirs(path, exist_ok=exist_ok, create_parents=False)
+    else:
+        await fs._makedirs(path, exist_ok=exist_ok)
+
+
 class BaseUPath[TInfoDict = dict[str, Any]](UPath):
     """UPath implementation for browsing Pydantic BaseModel schemas."""
 
@@ -220,7 +230,7 @@ class BaseUPath[TInfoDict = dict[str, Any]](UPath):
     ) -> None:
         """Asynchronously create directory."""
         fs = await self.afs()
-        await fs._makedirs(self.path, exist_ok=exist_ok)
+        await make_directory(fs, self.path, parents=parents, exist_ok=exist_ok)
 
     async def atouch(self, exist_ok: bool = True) -> None:
         """Asynchronously create empty file or update timestamp."""
