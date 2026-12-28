@@ -236,6 +236,13 @@ async def _copy_between_filesystems(
     raise OSError(msg)
 
 
+def _copy_targets(paths: list[str], target: str, *, into: bool) -> list[str]:
+    """Keep a top-level name when copying or moving into an existing directory."""
+    if into and "/" not in (name := common_prefix(paths)):  # other_paths drops the name
+        return other_paths(paths, f"{target.rstrip('/')}/{name}")
+    return other_paths(paths, target, exists=into)
+
+
 async def _copy_directories_first(
     fs: AsyncFileSystem,
     paths: list[str],
@@ -291,6 +298,8 @@ async def _checked_copy_and_remove(
     aliased mounts (e.g. two mounts pointing into the same local folder or
     sharing the same underlying filesystem instance).
     """
+    from upathtools.filesystems.combining_filesystems.flat_union_fs import FlatUnionFileSystem
+
     if fs._strip_protocol(source) == fs._strip_protocol(target):
         return
     # A name can have wildcard characters itself
@@ -313,15 +322,15 @@ async def _checked_copy_and_remove(
     else:
         is_dir = target.endswith("/") or await fs._isdir(target)
         into = is_dir and not source.endswith("/")
-    if into and "/" not in (name := common_prefix(paths)):  # `other_paths` drops the name
-        targets = other_paths(paths, f"{target.rstrip('/')}/{name}")
-    else:
-        targets = other_paths(paths, target, exists=into)
+    targets = _copy_targets(paths, target, into=into)
 
     stripped = [fs._strip_protocol(path) for path in targets]
     if _is_move_to_itself(fs, paths, stripped, recursive=recursive):
         return
     sources = set(paths)
+    remove = None
+    if recursive and isinstance(fs, FlatUnionFileSystem) and len(fs.filesystems) > 1:
+        remove = await fs._prepare_removal(paths, stripped, maxdepth)
 
     await _copy_directories_first(
         fs, paths, targets, batch_size=batch_size, skip_missing_dirs=True, **kwargs
@@ -330,6 +339,9 @@ async def _checked_copy_and_remove(
     if recursive and any(_has_parent(path, sources) for path in {*await expand()} - sources):
         msg = f"{source} has new files (is {target} a link into it?), so it is not removed"
         raise OSError(msg)
+    if remove is not None:
+        await remove()
+        return
     # Not the pattern again: it can match the copies, or what is too deep to be copied
     if maxdepth is None:
         # Folders as a whole: files behind links in them have been copied, but stay

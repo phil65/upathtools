@@ -1,5 +1,6 @@
 """Tests for FlatUnionFileSystem."""
 
+from fsspec.implementations.dirfs import DirFileSystem
 import pytest
 
 from upathtools.filesystems import FlatUnionFileSystem, IsolatedMemoryFileSystem
@@ -55,3 +56,218 @@ async def test_ls_and_info_return_full_paths_for_find_glob_grep() -> None:
     matches = await fs._grep("/", "needle")
     assert len(matches) == 1
     assert matches[0].path == "d/sub/x.txt"
+
+
+@pytest.mark.parametrize("operation", ["copy", "mv"])
+@pytest.mark.parametrize(
+    ("source", "destination", "target"),
+    [
+        ("src", "dst", "/dst/src"),
+        ("/src/", "/dst", "/dst"),
+        ("flatunion://src", "flatunion://dst", "/dst/src"),
+    ],
+)
+def test_shared_folder_into_existing_directory(operation, source, destination, target) -> None:
+    a, b = IsolatedMemoryFileSystem(), IsolatedMemoryFileSystem()
+    a.pipe_file("/src/1", b"one")
+    b.pipe({"/src/2": b"two", "/dst/old": b"old", "/src2/keep": b"keep"})
+    fs = FlatUnionFileSystem([a, b])
+
+    getattr(fs, operation)(source, destination, recursive=True)
+
+    assert not any("flatunion:" in name for layer in (a, b) for name in layer.store)
+    assert a.find("/dst") == [f"{target}/1", f"{target}/2"]
+    assert a.cat_file(f"{target}/1") == b"one"
+    assert a.cat_file(f"{target}/2") == b"two"
+    assert b.cat_file("/dst/old") == b"old"
+    assert b.cat_file("/src2/keep") == b"keep"
+    assert a.exists("/src") == b.exists("/src") == (operation == "copy")
+
+
+@pytest.mark.parametrize("maxdepth", [None, 1])
+async def test_move_shared_nested_folder(maxdepth) -> None:
+    a, b = IsolatedMemoryFileSystem(), IsolatedMemoryFileSystem()
+    for layer, name in [(a, "one"), (b, "two")]:
+        layer.makedirs("/src/sub/empty")
+        layer.pipe({f"/src/{name}": b"top", f"/src/sub/{name}": b"nested"})
+    fs = FlatUnionFileSystem([a, b, IsolatedMemoryFileSystem(a.key)], asynchronous=True)
+    await fs._mv("/src", "/new", recursive=True, maxdepth=maxdepth)
+
+    for layer, name in [(a, "one"), (b, "two")]:
+        assert a.cat_file(f"/new/{name}") == b"top"
+        assert not layer.exists(f"/src/{name}")
+        if maxdepth is None:
+            assert not layer.exists("/src")
+            assert a.cat_file(f"/new/sub/{name}") == b"nested"
+            assert a.isdir("/new/sub/empty")
+        else:
+            assert layer.cat_file(f"/src/sub/{name}") == b"nested"
+            assert layer.isdir("/src/sub/empty")
+            assert not a.exists(f"/new/sub/{name}")
+
+
+@pytest.mark.parametrize("hidden", ["/src/x", "/src/x/child"])
+def test_move_refuses_shadowed_files_before_copying(hidden) -> None:
+    a, b = IsolatedMemoryFileSystem(), IsolatedMemoryFileSystem()
+    a.pipe({"/src/first": b"first", "/src/x": b"visible"})
+    b.pipe_file(hidden, b"hidden")
+    fs = FlatUnionFileSystem([a, b])
+
+    with pytest.raises(OSError, match="src/x"):
+        fs.mv("src", "dst", recursive=True)
+
+    assert a.cat_file("/src/x") == b"visible"
+    assert b.cat_file(hidden) == b"hidden"
+    assert not fs.exists("dst")
+
+
+def test_move_keeps_conflicting_target_file() -> None:
+    a, b = IsolatedMemoryFileSystem(), IsolatedMemoryFileSystem()
+    a.pipe_file("/src/file", b"keep")
+    b.pipe_file("/dst/src", b"old")
+    with pytest.raises(FileExistsError):
+        FlatUnionFileSystem([a, b]).mv("src", "dst", recursive=True)
+    assert a.cat_file("/src/file") == b"keep"
+    assert b.cat_file("/dst/src") == b"old"
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_move_over_existing_lower_file_checks_the_copy(*, skip: bool) -> None:
+    class Lower(IsolatedMemoryFileSystem):
+        def pipe_file(self, path, value, **kwargs):
+            if skip and value == b"new":
+                return  # a stale file of the same size is still there
+            super().pipe_file(path, value, **kwargs)
+
+    a, b = IsolatedMemoryFileSystem(), Lower()
+    a.pipe_file("/src/x", b"new")
+    b.pipe_file("/dst/src/x", b"old")
+    fs = FlatUnionFileSystem([a, b])
+    if skip:
+        with pytest.raises(OSError, match="Incomplete copy"):
+            fs.mv("src", "dst", recursive=True)
+        assert a.cat_file("/src/x") == b"new"
+        assert b.cat_file("/dst/src/x") == b"old"
+    else:
+        fs.mv("src", "dst", recursive=True)
+        assert not a.exists("/src")
+        assert b.cat_file("/dst/src/x") == b"new"
+
+
+def test_move_rejects_file_hiding_destination_folder() -> None:
+    a, b = IsolatedMemoryFileSystem(), IsolatedMemoryFileSystem()
+    a.pipe({"/src/x": b"new", "/dst": b"file"})
+    b.pipe_file("/dst/old", b"old")
+    with pytest.raises(NotADirectoryError):
+        FlatUnionFileSystem([a, b]).mv("src", "dst", recursive=True)
+    assert a.cat_file("/src/x") == b"new"
+    assert not a.exists("/dst/src")
+    assert b.cat_file("/dst/old") == b"old"
+
+
+def test_move_reports_failed_directory_removal() -> None:
+    class NoRemoval(IsolatedMemoryFileSystem):
+        def rmdir(self, path):
+            pass
+
+    a, b = IsolatedMemoryFileSystem(), NoRemoval()
+    b.makedirs("/src")
+    b.pipe_file("/src/x", b"new")
+    with pytest.raises(OSError, match="remove source"):
+        FlatUnionFileSystem([a, b]).mv("src", "dst", recursive=True)
+    assert a.cat_file("/dst/x") == b"new"
+    assert b.isdir("/src")
+
+
+def test_move_refuses_directory_links_in_any_layer() -> None:
+    class WithLink(IsolatedMemoryFileSystem):
+        def info(self, path, **kwargs):
+            return super().info(path, **kwargs) | {"islink": path.endswith("/link")}
+
+    a, b = WithLink(), IsolatedMemoryFileSystem()
+    a.makedirs("/src/link")
+    b.pipe_file("/src/file", b"keep")
+    fs = FlatUnionFileSystem([a, b])
+    with pytest.raises(OSError, match="directory symlink"):
+        fs.mv("src", "dst", recursive=True)
+    assert a.isdir("/src/link")
+    assert b.cat_file("/src/file") == b"keep"
+    assert not fs.exists("dst")
+
+
+def test_move_distinguishes_a_link_from_its_target_in_another_layer(tmp_path) -> None:
+    a, b = tmp_path / "a", tmp_path / "b"
+    for layer in (a, b):
+        (layer / "src").mkdir(parents=True)
+    (a / "src/x").write_bytes(b"keep")
+    (b / "src/x").symlink_to(a / "src/x")
+
+    with pytest.raises(OSError, match="shadowed"):
+        FlatUnionFileSystem([a, b]).mv("src", "dst", recursive=True)
+    assert (a / "src/x").read_bytes() == b"keep"
+    assert (b / "src/x").is_symlink()
+    assert not (a / "dst").exists()
+
+
+@pytest.mark.parametrize("link_to_source", [True, False])
+def test_move_refuses_hard_linked_targets_before_copying(tmp_path, *, link_to_source: bool) -> None:
+    a, b = tmp_path / "a", tmp_path / "b"
+    for layer in (a, b):
+        (layer / "src").mkdir(parents=True)
+        (layer / "dst/src").mkdir(parents=True)
+    (a / "src/one").write_bytes(b"ONE")
+    (b / "src/two").write_bytes(b"TWO")
+    (b / "dst/src/two").write_bytes(b"old")
+    peer = b / ("src/two" if link_to_source else "dst/src/two")
+    (a / "dst/src/one").hardlink_to(peer)
+
+    with pytest.raises(OSError, match="hard-linked"):
+        FlatUnionFileSystem([a, b]).mv("src", "dst", recursive=True, batch_size=1)
+    assert (a / "src/one").read_bytes() == b"ONE"
+    assert (b / "src/two").read_bytes() == b"TWO"
+    assert (b / "dst/src/two").read_bytes() == b"old"
+    assert (a / "dst/src/one").samefile(peer)
+
+
+def test_move_rejects_alias_inside_source_before_copying() -> None:
+    memory = IsolatedMemoryFileSystem()
+    memory.pipe_file("/outer/src/one", b"one")
+    fs = FlatUnionFileSystem([
+        DirFileSystem("/outer/src", fs=memory),
+        DirFileSystem("/outer", fs=memory),
+    ])
+
+    with pytest.raises(OSError, match="itself"):
+        fs.mv("src", "dst", recursive=True)
+    assert memory.find("/outer/src", withdirs=True) == ["/outer/src", "/outer/src/one"]
+
+
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [("raise", PermissionError), ("short", OSError), ("missing", FileNotFoundError)],
+)
+def test_failed_move_keeps_every_source_layer(failure, error) -> None:
+    class FailWrite(IsolatedMemoryFileSystem):
+        def pipe_file(self, path, value, **kwargs):
+            if path.endswith("/two"):
+                if failure == "raise":
+                    raise PermissionError(path)
+                if failure == "short":
+                    value = value[:1]
+            super().pipe_file(path, value, **kwargs)
+
+        def cp_file(self, path1, path2, **kwargs):
+            if failure == "missing" and path1.endswith("/empty"):
+                raise FileNotFoundError(path1)
+            super().cp_file(path1, path2, **kwargs)
+
+    a, b = FailWrite(), IsolatedMemoryFileSystem()
+    a.makedirs("/src/empty")
+    a.pipe_file("/src/one", b"one")
+    b.pipe_file("/src/two", b"two")
+    fs = FlatUnionFileSystem([a, b])
+    with pytest.raises(error):
+        fs.mv("src", "dst", recursive=True, on_error="ignore")
+    assert a.isdir("/src/empty")
+    assert a.cat_file("/src/one") == b"one"
+    assert b.cat_file("/src/two") == b"two"

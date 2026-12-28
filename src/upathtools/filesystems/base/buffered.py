@@ -10,7 +10,6 @@ from typing import Any
 from fsspec.asyn import AsyncFileSystem
 from fsspec.implementations.local import trailing_sep
 from fsspec.spec import AbstractBufferedFile, AbstractFileSystem
-from fsspec.utils import other_paths
 
 from upathtools.filesystems.base.file_objects import BufferedWriter
 from upathtools.filesystems.base.rooted import check_found_name
@@ -110,7 +109,7 @@ class BufferedWriteFileSystem(AsyncFileSystem):
         **kwargs: Any,
     ) -> None:
         """Copy a tree in directory order, keeping fsspec's destination naming."""
-        from upathtools.filesystems.base.wrapper import _copy_directories_first
+        from upathtools.filesystems.base.wrapper import _copy_directories_first, _copy_targets
 
         default = super()._copy
         has_own = getattr(default, "__func__", None) is not AsyncFileSystem._copy
@@ -135,7 +134,7 @@ class BufferedWriteFileSystem(AsyncFileSystem):
         await _copy_directories_first(
             self,
             paths,
-            other_paths(paths, path2, exists=into),
+            _copy_targets(paths, path2, into=into),
             batch_size=batch_size or self.batch_size,
             on_error=on_error,
             # A folder whose content is too deep has no copied child to create it: object
