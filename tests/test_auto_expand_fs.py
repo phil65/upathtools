@@ -1,12 +1,19 @@
 import importlib.util
-from typing import TYPE_CHECKING
+import io
+import tarfile
+from typing import TYPE_CHECKING, Literal
+from unittest.mock import AsyncMock
 import zipfile
 
 from fsspec import filesystem
+from fsspec.implementations.local import LocalFileSystem
+from fsspec.implementations.memory import MemoryFileSystem
 import pytest
 
 import upathtools
+from upathtools.filesystems import AsyncLocalFileSystem, IsolatedMemoryFileSystem
 from upathtools.filesystems.auto_expand_fs import AutoExpandFS, main_protocol
+from upathtools.filesystems.base import WrapperFileSystem
 
 
 if TYPE_CHECKING:
@@ -51,6 +58,117 @@ def test_archive_entries_keep_their_outer_path(workspace: Path) -> None:
     assert names(listed, workspace) == ["pack.zip/inner"]
     assert names(fs.ls(listed[0], detail=False), workspace) == ["pack.zip/inner/b.txt"]
     assert fs.cat_file(f"{workspace}/pack.zip/inner/b.txt") == b"hello"
+
+
+def zip_bytes(name: str, text: str) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(name, text)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("backend", [LocalFileSystem, AsyncLocalFileSystem])
+async def test_local_zip_uses_bounded_reads(
+    backend: type[LocalFileSystem], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = zip_bytes("x.txt", "x" * (256 * 1024))
+    parent = backend(skip_instance_cache=True)
+    fs = AutoExpandFS(parent)
+    info = {"name": "a.zip", "size": len(data), "type": "file"}
+    monkeypatch.setattr(fs.fs, "_info", AsyncMock(return_value=info))
+    handles: list[io.BytesIO] = []
+
+    class Archive(io.BytesIO):
+        def read(self, size: int = -1) -> bytes:
+            assert 0 <= size < len(data)
+            return super().read(size)
+
+    def open_archive(path: str, mode: str) -> io.BytesIO:
+        stream = Archive(data)
+        handles.append(stream)
+        return stream
+
+    monkeypatch.setattr(parent, "open", open_archive)
+    assert await fs._cat_file("a.zip/x.txt", start=0, end=4) == b"xxxx"
+    assert handles
+    assert all(stream.closed for stream in handles)
+
+
+async def test_local_zip_respects_content_mounts() -> None:
+    parent = LocalFileSystem(skip_instance_cache=True)
+    fs = AutoExpandFS(parent)
+    assert isinstance(fs.fs, WrapperFileSystem)
+    path = parent._strip_protocol("mounted.zip")
+    fs.fs.mount(path, content=zip_bytes("x.txt", "mounted"))
+    assert await fs._cat_file(f"{path}/x.txt") == b"mounted"
+
+
+async def test_zip_uses_the_wrapped_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(MemoryFileSystem, "store", {})
+    MemoryFileSystem().pipe_file("/a.zip", zip_bytes("in/x.txt", "global"))
+    memory = IsolatedMemoryFileSystem()
+    memory.pipe_file("/a.zip", zip_bytes("in/x.txt", "isolated"))
+    monkeypatch.setattr(memory.store["/a.zip"], "created", None)
+    fs = AutoExpandFS(memory)
+    assert await fs._cat_file("/a.zip/in/x.txt") == b"isolated"
+    # The memory backend reports creation time instead of mtime.
+    memory.pipe_file("/a.zip", zip_bytes("in/x.txt", "replaced"))
+    assert await fs._cat_file("/a.zip/in/x.txt") == b"replaced"
+
+
+@pytest.mark.parametrize(
+    ("suffix", "mode"),
+    [
+        (".tar", "w"),
+        (".tar.gz", "w:gz"),
+        (".tgz", "w:gz"),
+        (".tar.bz2", "w:bz2"),
+        (".tar.xz", "w:xz"),
+    ],
+)
+async def test_tar_uses_the_wrapped_root(
+    suffix: str, mode: Literal["w", "w:gz", "w:bz2", "w:xz"]
+) -> None:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode=mode) as archive:
+        member = tarfile.TarInfo("x.txt")
+        member.size = 5
+        archive.addfile(member, io.BytesIO(b"hello"))
+    memory = IsolatedMemoryFileSystem()
+    path = f"a{suffix}"
+    memory.pipe_file(f"/data/{path}", buffer.getvalue())
+    fs = AutoExpandFS(upathtools.upath_to_fs(memory.get_upath("/data")))
+    assert await fs._ls(path, detail=False) == [f"{path}/x.txt"]
+    assert await fs._cat_file(f"{path}/x.txt") == b"hello"
+
+
+async def test_zip_refreshes_on_size_or_mtime_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(MemoryFileSystem, "store", {})
+    memory = MemoryFileSystem()
+    mtime = 1
+    parent = WrapperFileSystem(
+        memory,
+        info_callback=lambda info, fs: {**info, "created": None, "mtime": mtime},
+    )
+    read = AsyncMock(wraps=parent._cat_file)
+    monkeypatch.setattr(parent, "_cat_file", read)
+    fs = AutoExpandFS(parent)
+    memory.pipe_file("/a.zip", zip_bytes("old.txt", "old"))
+    assert await fs._ls("/a.zip", detail=False) == ["/a.zip/old.txt"]
+    assert await fs._cat_file("/a.zip/old.txt") == b"old"
+
+    # Same length, newer modification time.
+    read.reset_mock()
+    mtime = 2
+    memory.pipe_file("/a.zip", zip_bytes("new.txt", "new"))
+    assert await fs._ls("/a.zip", detail=False) == ["/a.zip/new.txt"]
+    assert await fs._cat_file("/a.zip/new.txt") == b"new"
+    assert not await fs._exists("/a.zip/old.txt")
+    read.assert_awaited_once()
+
+    # Same modification time, different length.
+    memory.pipe_file("/a.zip", zip_bytes("new.txt", "longer"))
+    assert await fs._cat_file("/a.zip/new.txt") == b"longer"
 
 
 def test_markdown_expander(workspace: Path) -> None:
