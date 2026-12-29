@@ -161,11 +161,12 @@ class SRTFS(SandboxFS[SRTPath, SRTInfo]):
         self._command_provider: OSCommandProvider | None = None
 
     def _get_command_provider(self) -> OSCommandProvider:
-        """Get the OS command provider (Unix commands for srt)."""
+        """Get the OS command provider: srt runs the commands of this computer."""
         if self._command_provider is None:
-            from anyenv.os_commands.providers import UnixCommandProvider
+            from anyenv.os_commands.providers import MacOSCommandProvider, UnixCommandProvider
 
-            self._command_provider = UnixCommandProvider()
+            is_macos = sys.platform == "darwin"
+            self._command_provider = MacOSCommandProvider() if is_macos else UnixCommandProvider()
         return self._command_provider
 
     def _get_settings_file(self) -> Path:
