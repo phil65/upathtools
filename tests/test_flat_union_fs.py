@@ -1,5 +1,9 @@
 """Tests for FlatUnionFileSystem."""
 
+import asyncio
+from collections import Counter
+import time
+
 from fsspec.implementations.dirfs import DirFileSystem
 import pytest
 
@@ -313,3 +317,72 @@ def test_failed_move_keeps_every_source_layer(failure, error) -> None:
     assert a.isdir("/src/empty")
     assert a.cat_file("/src/one") == b"one"
     assert b.cat_file("/src/two") == b"two"
+
+
+@pytest.mark.parametrize("batch_size", [4, 8])
+async def test_move_looks_up_and_removes_files_in_batches(batch_size) -> None:
+    running, peak, before_copy = Counter(), Counter(), Counter()
+
+    def track(layer, name) -> None:
+        method = getattr(layer, name)
+
+        async def tracked(*args, **kwargs):
+            running[name] += 1
+            peak[name] = max(peak[name], running[name])
+            await asyncio.sleep(0.001)
+            try:
+                return await method(*args, **kwargs)
+            finally:
+                running[name] -= 1
+
+        setattr(layer, name, tracked)
+
+    a, b = IsolatedMemoryFileSystem(), IsolatedMemoryFileSystem()
+    names = [f"{folder}/{i}" for folder in "xy" for i in range(10)]
+    for layer, own in [(a, names[::2]), (b, names[1::2])]:
+        layer.pipe({f"/src/{name}": b"x" for name in own})
+        layer.makedirs("/src/empty")
+    fs = FlatUnionFileSystem([a, b], asynchronous=True)
+    for layer in fs.filesystems:
+        for name in ("_info", "_exists", "_rm_file"):
+            track(layer, name)
+    copy = fs._cp_file
+
+    async def copy_file(*args, **kwargs):
+        if not before_copy:
+            before_copy.update(peak)
+        await copy(*args, **kwargs)
+        peak.clear()  # leaves what runs after the last copy
+
+    fs._cp_file = copy_file
+
+    await fs._mv("src", "new", recursive=True, batch_size=batch_size)
+
+    assert before_copy == {"_info": batch_size, "_exists": batch_size}
+    assert peak["_exists"] == batch_size  # to check the copies
+    assert peak["_rm_file"] == batch_size
+    assert a.find("/new") == [f"/new/{name}" for name in names]
+    assert a.isdir("/new/empty")
+    assert not a.exists("/src")
+    assert not b.exists("/src")
+
+
+def test_failed_removal_does_not_depend_on_which_call_returns_first() -> None:
+    class Locked(IsolatedMemoryFileSystem):
+        def rm_file(self, path):
+            if path.endswith("/1"):
+                time.sleep(0.05)  # fails after the others are done
+            if path.endswith(("/1", "/2")):
+                raise PermissionError(path)
+            super().rm_file(path)
+
+    a, b = Locked(), IsolatedMemoryFileSystem()
+    a.pipe({f"/src/{i}": b"%d" % i for i in range(4)})
+    b.pipe({f"/src/{i}": b"%d" % i for i in range(4, 6)})
+    with pytest.raises(PermissionError, match="src/1"):
+        FlatUnionFileSystem([a, b]).mv("src", "new", recursive=True)
+
+    copies = {path: a.cat_file(path) for path in a.find("/new")}
+    assert copies == {f"/new/{i}": b"%d" % i for i in range(6)}
+    assert a.find("/src") == ["/src/1", "/src/2"]
+    assert b.find("/") == []

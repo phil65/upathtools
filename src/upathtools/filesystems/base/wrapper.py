@@ -330,7 +330,7 @@ async def _checked_copy_and_remove(
     sources = set(paths)
     remove = None
     if recursive and isinstance(fs, FlatUnionFileSystem) and len(fs.filesystems) > 1:
-        remove = await fs._prepare_removal(paths, stripped, maxdepth)
+        remove = await fs._prepare_removal(paths, stripped, maxdepth, batch_size)
 
     await _copy_directories_first(
         fs, paths, targets, batch_size=batch_size, skip_missing_dirs=True, **kwargs

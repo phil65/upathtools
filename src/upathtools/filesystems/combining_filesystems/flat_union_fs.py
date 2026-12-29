@@ -1,5 +1,6 @@
 """Filesystem implementation that flattens multiple filesystems into a single view."""
 
+from itertools import compress
 import logging
 from typing import TYPE_CHECKING, Any, Literal, overload
 
@@ -11,7 +12,7 @@ from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
 
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Coroutine, Sequence
 
     from fsspec.asyn import AsyncFileSystem
     from upath.types import JoinablePathLike
@@ -25,6 +26,13 @@ class FlatUnionInfo(FileInfo, total=False):
 
 
 logger = logging.getLogger(__name__)
+
+
+def _unwrap(result: Any) -> Any:
+    """Raise the error of a batched call, or return its result."""
+    if isinstance(result, BaseException):
+        raise result
+    return result
 
 
 class FlatUnionPath(BaseUPath[FlatUnionInfo]):
@@ -472,12 +480,18 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
                     raise OSError(msg)
 
     async def _prepare_removal(
-        self, paths: list[str], targets: list[str], maxdepth: int | None
+        self,
+        paths: list[str],
+        targets: list[str],
+        maxdepth: int | None,
+        batch_size: int | None,
     ) -> Callable[[], Awaitable[None]]:
         """Identify the owners before copying. A merged folder has no single owner."""
         import asyncio
         import os
         from pathlib import Path
+
+        from fsspec.asyn import _run_coros_in_chunks
 
         from upathtools.filesystems.base.protocols import SupportsRmdir
         from upathtools.filesystems.base.wrapper import (
@@ -487,22 +501,30 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
             _resolve_identity,
         )
 
-        # A lower folder can be hidden by a file in a higher layer.
-        for parent in {_parent(dst) for dst in targets} - set(targets):
+        async def run(
+            coros: Sequence[Coroutine[Any, Any, Any]],
+            *,
+            return_exceptions: bool = False,
+            nofiles: bool = True,
+        ) -> list[Any]:
+            """Run all in batches to the end, and only then raise the first error in their order."""
+            results = await _run_coros_in_chunks(
+                coros, batch_size=batch_size, return_exceptions=True, nofiles=nofiles
+            )
+            return results if return_exceptions else [_unwrap(result) for result in results]
+
+        async def check_parents(parent: str) -> None:
+            """A lower folder can be hidden by a file in a higher layer."""
             while parent:
                 layer, _ = await self._get_matching_fs(parent)
                 if layer is not None and not await layer._isdir(parent):
                     raise NotADirectoryError(parent)
                 parent = _parent(parent)
 
-        files: dict[str, AsyncFileSystem] = {}
-        folders: dict[str, list[AsyncFileSystem]] = {}
-        sources: dict[tuple[str, Any], set[str]] = {}
-        entries: set[tuple[str, Any, str]] = set()
-        destinations = set()
-        checks: dict[str, tuple[AsyncFileSystem | None, str, int | None]] = {}
-        for path, dst in zip(paths, targets, strict=True):
+        async def inspect_source(path: str) -> tuple[Any, ...]:
             seen: dict[tuple[str, Any, str], str] = {}  # where it resolves to: its own place
+            file: AsyncFileSystem | None = None
+            layers: list[AsyncFileSystem] = []  # the ones with a folder there
             size = None
             for fs in self.filesystems:
                 try:
@@ -516,10 +538,10 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
                 identity = _resolve_identity(fs, path)
                 # A symlink and its target resolve alike but are distinct entries.
                 if identity in seen and (
-                    path not in files or _local_file(fs, path) == _local_file(files[path], path)
+                    file is None or _local_file(fs, path) == _local_file(file, path)
                 ):
                     continue  # two layers sharing the same entry
-                if path in files or (not directory and path in folders):
+                if file is not None or (not directory and layers):
                     msg = f"Cannot move shadowed path: {path}"
                     raise OSError(msg)
                 seen[identity] = identity[2]
@@ -537,12 +559,43 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
                     ):
                         msg = f"Cannot remove source directory: {path}"
                         raise OSError(msg)
-                    folders.setdefault(path, []).append(fs)
+                    layers.append(fs)
                 else:
-                    files[path] = fs
-                    size = info.get("size")
+                    file, size = fs, info.get("size")
             if not seen:
                 raise FileNotFoundError(path)
+            return seen, file, layers, size
+
+        async def inspect_target(dst: str) -> tuple[Any, ...]:
+            target, _ = await self._get_matching_fs(dst)
+            is_dir = target is not None and await target._isdir(dst)
+            destination = _resolve_identity(target or self.filesystems[0], dst)
+            is_linked = (
+                target is not None
+                and not is_dir
+                and destination[0] == "local"
+                and (await asyncio.to_thread(os.stat, destination[2])).st_nlink > 1
+            )
+            return target, is_dir, destination, is_linked
+
+        parents = {_parent(dst) for dst in targets} - set(targets)
+        await run([check_parents(parent) for parent in sorted(parents)])
+        # Their errors are raised in path order below, between the checks across paths
+        found = await run([inspect_source(path) for path in paths], return_exceptions=True)
+        existing = await run([inspect_target(dst) for dst in targets], return_exceptions=True)
+
+        files: dict[str, AsyncFileSystem] = {}
+        folders: dict[str, list[AsyncFileSystem]] = {}
+        sources: dict[tuple[str, Any], set[str]] = {}
+        entries: set[tuple[str, Any, str]] = set()
+        destinations = set()
+        checks: dict[str, tuple[AsyncFileSystem | None, str, int | None]] = {}
+        for path, dst, source, previous in zip(paths, targets, found, existing, strict=True):
+            seen, file, layers, size = _unwrap(source)
+            if file is None:
+                folders[path] = layers
+            else:
+                files[path] = file
             for (kind, storage, place), own in seen.items():
                 # The same entry under two names, not a link next to what it points to
                 if (kind, storage, own) in entries:
@@ -551,17 +604,11 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
                 entries.add((kind, storage, own))
                 sources.setdefault((kind, storage), set()).add(place)
 
-            target, _ = await self._get_matching_fs(dst)
-            if target is not None and await target._isdir(dst) != (path in folders):
+            target, is_dir, destination, is_linked = _unwrap(previous)
+            if target is not None and is_dir != (path in folders):
                 raise FileExistsError(dst)
-            destination = _resolve_identity(target or self.filesystems[0], dst)
             # A write through a hard link could change a source before we copy it.
-            if (
-                target is not None
-                and path in files
-                and destination[0] == "local"
-                and (await asyncio.to_thread(os.stat, destination[2])).st_nlink > 1
-            ):
+            if is_linked:
                 msg = f"Cannot overwrite hard-linked file: {dst}"
                 raise OSError(msg)
             destinations.add(destination)
@@ -577,24 +624,38 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
             msg = "Cannot move onto the same files"
             raise OSError(msg)
 
+        async def is_left(fs: AsyncFileSystem, path: str) -> bool:
+            if not await fs._isdir(path):  # implicit folder, gone with its last file
+                return False
+            if not isinstance(fs, SupportsRmdir) or await fs._ls(path):
+                msg = f"Cannot remove source directory: {path}"
+                raise OSError(msg)
+            return True
+
         async def remove() -> None:
             # Verify the entire copy before removing anything, including empty folders.
-            for path, (previous, dst, size) in checks.items():
-                await self._check_copy(files.get(path), path, previous, dst, size)
-            for path, fs in files.items():
-                await fs._rm_file(path)
+            copies = [
+                self._check_copy(files.get(path), path, previous, dst, size)
+                for path, (previous, dst, size) in checks.items()
+            ]
+            await run(copies, nofiles=False)  # reads the files that replaced others
+            await run([fs._rm_file(path) for path, fs in files.items()])
             if maxdepth is not None:
                 return
+            # Children first, and each path in one layer after the other
+            rounds: dict[tuple[int, int], list[tuple[Any, str]]] = {}
             for path, layers in reversed(folders.items()):
-                for fs in layers:
-                    if not await fs._isdir(path):  # implicit folder, gone with its last file
-                        continue
-                    msg = f"Cannot remove source directory: {path}"
-                    if not isinstance(fs, SupportsRmdir) or await fs._ls(path):
-                        raise OSError(msg)
+                for i, fs in enumerate(layers):
+                    rounds.setdefault((-path.count("/"), i), []).append((fs, path))
+            for _, places in sorted(rounds.items()):
+                left = list(compress(places, await run([is_left(*place) for place in places])))
+                # One at a time: without the GIL, a memory layer overlooks folders meanwhile
+                for fs, path in left:
                     await fs._rmdir(path)
-                    if await fs._isdir(path):
-                        raise OSError(msg)
+                kept = await run([fs._isdir(path) for fs, path in left])
+                for _, path in compress(left, kept):
+                    msg = f"Cannot remove source directory: {path}"
+                    raise OSError(msg)
 
         return remove
 
