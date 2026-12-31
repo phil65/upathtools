@@ -440,6 +440,22 @@ class AutoExpandFS(BaseAsyncFileSystem[AutoExpandPath, AutoExpandInfo]):
 
         await fs._pipe_file(inner_path, value, **kwargs)
 
+    async def _mkdir(self, path: str, create_parents: bool = True, **kwargs: Any) -> None:
+        """Create a directory in the wrapped filesystem."""
+        fs, inner_path, _expanded_file = await self._parse_path(path)
+        if fs is not self.fs:
+            msg = "Cannot create directories inside expanded archives"
+            raise NotImplementedError(msg)
+        await fs._mkdir(inner_path, create_parents=create_parents, **kwargs)
+
+    async def _makedirs(self, path: str, exist_ok: bool = False, **kwargs: Any) -> None:
+        """Create a directory and parents in the wrapped filesystem."""
+        fs, inner_path, _expanded_file = await self._parse_path(path)
+        if fs is not self.fs:
+            msg = "Cannot create directories inside expanded archives"
+            raise NotImplementedError(msg)
+        await fs._makedirs(inner_path, exist_ok=exist_ok, **kwargs)
+
     async def _exists(self, path: str) -> bool:
         """Check if path exists."""
         fs, inner_path, _expanded_file = await self._parse_path(path)

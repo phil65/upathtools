@@ -378,6 +378,8 @@ class OverlayFileSystem(BaseAsyncFileSystem[OverlayPath, OverlayInfo]):
             raise NotImplementedError(msg)
         await self.upper_fs._rmdir(path, **kwargs)
 
+    rmdir = sync_wrapper(_rmdir)
+
     async def _rm_file(self, path: str, **kwargs: Any) -> None:
         """Remove file from the upper layer (lower layers keep theirs: no whiteouts)."""
         await self.upper_fs._rm_file(path, **kwargs)

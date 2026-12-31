@@ -160,3 +160,11 @@ async def test_glob_finds_the_same_with_and_without_a_leading_slash(
     assert sorted(await fs._glob(f"/{pattern}")) == [f"/{path}" for path in expected]
     found = await fs._glob(pattern, detail=True)
     assert sorted(info["name"] for info in found.values()) == sorted(found) == expected
+
+
+def test_rmdir_removes_upper_directory() -> None:
+    fs = OverlayFileSystem([IsolatedMemoryFileSystem()])
+    fs.mkdir("/d")
+    assert fs.isdir("/d")
+    fs.rmdir("/d")
+    assert not fs.exists("/d")

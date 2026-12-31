@@ -261,3 +261,15 @@ async def test_async_use(workspace: Path) -> None:
     fs = AutoExpandFS(fs=filesystem("file"), asynchronous=True)
     assert await fs._isdir(f"{workspace}/pack.zip")
     assert await fs._cat_file(f"{workspace}/pack.zip/inner/b.txt") == b"hello"
+
+
+async def test_mkdir_and_makedirs(tmp_path: Path) -> None:
+    fs = AutoExpandFS(fs=filesystem("file"), asynchronous=True)
+    leaf = f"{tmp_path.as_posix()}/leaf"
+    await fs._mkdir(leaf)
+    assert (tmp_path / "leaf").is_dir()
+
+    nested = f"{tmp_path.as_posix()}/a/b/c"
+    await fs._makedirs(nested, exist_ok=True)
+    assert (tmp_path / "a" / "b" / "c").is_dir()
+    await fs._makedirs(nested, exist_ok=True)

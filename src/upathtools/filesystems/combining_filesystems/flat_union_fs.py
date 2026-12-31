@@ -8,6 +8,7 @@ from fsspec.spec import AbstractFileSystem
 from upathtools.async_helpers import sync_wrapper
 from upathtools.async_ops import is_loop_bound, to_async_fs
 from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
+from upathtools.filesystems.base.protocols import SupportsRmdir
 
 
 if TYPE_CHECKING:
@@ -386,6 +387,16 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
         except FileNotFoundError:
             return False
 
+    async def _mkdir(self, path: str, create_parents: bool = True, **kwargs: Any) -> None:
+        """Create a directory in the first filesystem."""
+        logger.debug("Making directory: %s", path)
+        if not self.filesystems:
+            raise RuntimeError("No filesystems available to create directories in")
+
+        fs = self.filesystems[0]
+        norm_path = path.lstrip("/")
+        await fs._mkdir(norm_path, create_parents=create_parents, **kwargs)
+
     async def _makedirs(self, path: str, exist_ok: bool = False, **kwargs: Any) -> None:
         """Create a directory and parents in the first filesystem."""
         logger.debug("Making directories: %s", path)
@@ -395,6 +406,24 @@ class FlatUnionFileSystem(BaseAsyncFileSystem[FlatUnionPath, FlatUnionInfo]):
         fs = self.filesystems[0]
         norm_path = path.lstrip("/")
         await fs._makedirs(norm_path, exist_ok=exist_ok, **kwargs)
+
+    async def _rmdir(self, path: str, **kwargs: Any) -> None:
+        """Remove a directory from the filesystem that contains it."""
+        logger.debug("Removing directory: %s", path)
+        fs, _ = await self._get_matching_fs(path, **kwargs)
+        if fs is None:
+            raise FileNotFoundError(f"Directory not found: {path}")
+        if fs is self:
+            raise ValueError("Cannot remove root directory")
+
+        if not isinstance(fs, SupportsRmdir):
+            msg = f"{type(fs).__name__} does not support rmdir"
+            raise NotImplementedError(msg)
+
+        norm_path = path.lstrip("/")
+        await fs._rmdir(norm_path, **kwargs)
+
+    rmdir = sync_wrapper(_rmdir)
 
     async def _rm_file(self, path: str, **kwargs: Any) -> None:
         """Remove a file from any filesystem that contains it."""
