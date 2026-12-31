@@ -1,7 +1,6 @@
 """Filesystem implementation that combines multiple filesystems under named folders."""
 
 from collections.abc import Mapping
-from glob import has_magic
 import logging
 import re
 from typing import TYPE_CHECKING, Any, Literal, overload
@@ -407,7 +406,7 @@ class UnionFileSystem(BaseAsyncFileSystem[UnionPath, UnionInfo]):
             await fs._rm(inner_path, recursive=recursive, **kwargs)
 
     async def _copy(self, path1: Any, path2: Any, recursive: bool = False, **kwargs: Any) -> None:
-        if recursive and isinstance(path1, str) and not has_magic(path1):
+        if recursive:
             kwargs["_check_directory_symlink"] = True
         await super()._copy(path1, path2, recursive=recursive, **kwargs)
 
@@ -415,9 +414,9 @@ class UnionFileSystem(BaseAsyncFileSystem[UnionPath, UnionInfo]):
         """Move a file or directory safely, guarding against self-moves and aliased mounts."""
         from upathtools.filesystems.base.wrapper import _checked_copy_and_remove, _move_paths
 
+        if recursive:
+            kwargs["_check_directory_symlink"] = True
         if isinstance(path1, str):
-            if recursive and not has_magic(path1):
-                kwargs["_check_directory_symlink"] = True
             await _checked_copy_and_remove(self, path1, path2, recursive=recursive, **kwargs)
         else:
             await _move_paths(self, path1, path2, recursive=recursive, **kwargs)
