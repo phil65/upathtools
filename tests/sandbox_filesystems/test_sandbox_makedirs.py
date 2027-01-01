@@ -14,16 +14,32 @@ from upathtools.filesystems.sandbox_filesystems import (
     HopXFS,
     MicrosandboxFS,
     ModalFS,
+    SpritesFS,
     VercelFS,
 )
 
 
 @pytest.mark.parametrize(
     "backend",
-    [BeamFS, CloudflareFS, CodexFS, E2BFS, HopXFS, MicrosandboxFS, ModalFS, SRTFS, VercelFS],
+    [
+        BeamFS,
+        CloudflareFS,
+        CodexFS,
+        E2BFS,
+        HopXFS,
+        MicrosandboxFS,
+        ModalFS,
+        SRTFS,
+        SpritesFS,
+        VercelFS,
+    ],
 )
 async def test_makedirs_uses_sandbox_mkdir(backend, monkeypatch) -> None:
-    options = {"base_url": "https://example.invalid"} if backend is CloudflareFS else {}
+    options: dict[str, str] = {}
+    if backend is CloudflareFS:
+        options = {"base_url": "https://example.invalid"}
+    elif backend is SpritesFS:
+        options = {"sprite_name": "test", "token": "test"}
     fs = backend(asynchronous=True, **options)
     monkeypatch.setattr(fs, "_info", AsyncMock(side_effect=FileNotFoundError))
     mkdir = AsyncMock()

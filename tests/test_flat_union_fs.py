@@ -313,3 +313,18 @@ def test_failed_move_keeps_every_source_layer(failure, error) -> None:
     assert a.isdir("/src/empty")
     assert a.cat_file("/src/one") == b"one"
     assert b.cat_file("/src/two") == b"two"
+
+
+def test_mkdir_and_rmdir() -> None:
+    mem = IsolatedMemoryFileSystem()
+    fs = FlatUnionFileSystem([mem])
+    fs.mkdir("q")
+    assert fs.isdir("q")
+    fs.rmdir("q")
+    assert not fs.exists("q")
+
+    fs.makedirs("r/sub")
+    assert fs.isdir("r/sub")
+    fs.rmdir("r/sub")
+    assert not fs.exists("r/sub")
+    assert fs.isdir("r")

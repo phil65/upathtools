@@ -9,7 +9,8 @@ import logging
 from typing import TYPE_CHECKING, Any, Literal, Required, overload
 
 from upathtools.async_helpers import sync_wrapper
-from upathtools.filesystems.base import BaseAsyncFileSystem, BaseUPath, FileInfo
+from upathtools.filesystems.base import BaseUPath, FileInfo
+from upathtools.filesystems.sandbox_filesystems._base import SandboxFS
 
 
 if TYPE_CHECKING:
@@ -34,7 +35,7 @@ class SpritesPath(BaseUPath[SpritesInfo]):
     __slots__ = ()
 
 
-class SpritesFS(BaseAsyncFileSystem[SpritesPath, SpritesInfo]):
+class SpritesFS(SandboxFS[SpritesPath, SpritesInfo]):
     """Async filesystem for Sprites (Fly.io) sandbox environments.
 
     This filesystem provides access to files within a Sprites sandbox,

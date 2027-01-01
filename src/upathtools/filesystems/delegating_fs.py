@@ -25,6 +25,7 @@ from upathtools.async_helpers import sync_wrapper
 from upathtools.async_ops import is_loop_bound, to_async_fs
 from upathtools.filesystems.base.buffered import BufferedWriteFileSystem
 from upathtools.filesystems.base.filefilesystem import BaseAsyncFileFileSystem, ProbeResult
+from upathtools.filesystems.base.protocols import SupportsRmdir
 
 
 if TYPE_CHECKING:
@@ -468,11 +469,27 @@ class DelegatingFileSystem(BufferedWriteFileSystem):
         with self._changing(file_path):
             await self.fs._rm(file_path, recursive=recursive, maxdepth=maxdepth, **kwargs)
 
+    async def _mkdir(self, path: str, create_parents: bool = True, **kwargs: Any) -> None:
+        file_path, internal_path = self._parse_path(path)
+        if internal_path is not None:
+            raise NotImplementedError("Cannot create directories inside delegated filesystems")
+        await self.fs._mkdir(file_path, create_parents=create_parents, **kwargs)
+
     async def _makedirs(self, path: str, exist_ok: bool = False, **kwargs: Any) -> None:
         file_path, internal_path = self._parse_path(path)
         if internal_path is not None:
             raise NotImplementedError("Cannot create directories inside delegated filesystems")
         await self.fs._makedirs(file_path, exist_ok=exist_ok, **kwargs)
+
+    async def _rmdir(self, path: str, **kwargs: Any) -> None:
+        file_path, internal_path = self._parse_path(path)
+        if internal_path is not None:
+            raise NotImplementedError("Cannot remove directories inside delegated filesystems")
+        if not isinstance(self.fs, SupportsRmdir):
+            msg = f"{type(self.fs).__name__} does not support rmdir"
+            raise NotImplementedError(msg)
+        with self._changing(file_path):
+            await self.fs._rmdir(file_path, **kwargs)
 
     async def _cp_file(self, path1: str, path2: str, overwrite: bool = True, **kwargs: Any) -> None:
         # Only support copying regular files
@@ -527,5 +544,7 @@ class DelegatingFileSystem(BufferedWriteFileSystem):
     pipe_file = sync_wrapper(_pipe_file)
     rm_file = sync_wrapper(_rm_file)
     rm = sync_wrapper(_rm)
+    mkdir = sync_wrapper(_mkdir)
     makedirs = sync_wrapper(_makedirs)
+    rmdir = sync_wrapper(_rmdir)
     cp_file = sync_wrapper(_cp_file)

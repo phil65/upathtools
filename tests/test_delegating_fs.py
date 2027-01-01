@@ -141,3 +141,12 @@ async def test_tree_sitter_from_content_returns_distinct_instances() -> None:
     assert ts_a is not ts_b
     assert await ts_a._find("") == ["a"]
     assert await ts_b._find("") == ["b"]
+
+
+def test_mkdir_and_rmdir() -> None:
+    mem = _memory()
+    fs = DelegatingFileSystem(mem)
+    fs.mkdir("/n")
+    assert fs.isdir("/n")
+    fs.rmdir("/n")
+    assert not fs.exists("/n")
