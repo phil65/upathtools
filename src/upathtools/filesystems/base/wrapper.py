@@ -261,8 +261,20 @@ async def _copy_directories_first(
 
     for _, group in groupby(sorted(zip(paths, targets, strict=True), key=order), key=order):
         pairs = list(group)
+        coros = [
+            fs._cp_file(
+                path,
+                target,
+                **(
+                    {k: v for k, v in kwargs.items() if k != "_check_directory_symlink"}
+                    if path in parents and kwargs.get("_check_directory_symlink")
+                    else kwargs
+                ),
+            )
+            for path, target in pairs
+        ]
         results = await _run_coros_in_chunks(
-            [fs._cp_file(*pair, **kwargs) for pair in pairs],
+            coros,
             batch_size=batch_size,
             return_exceptions=True,
             nofiles=True,
